@@ -191,7 +191,7 @@ export function MeetingRecapCard({ theme, item, layout }: PluginTimelineItemProp
 
 export function MeetingCard(props: PluginTimelineItemProps<{ id: string }>) {
   const { theme, agentId, host, layout, item: { data } } = props;
-  const { t } = useTranslation(messages);
+  const { t, locale } = useTranslation(messages);
   const invoke = useRpc(meetingRpc);
   const cache = useQueryClient();
   const key = ["minutes", agentId, data.id, host.id];
@@ -208,7 +208,7 @@ export function MeetingCard(props: PluginTimelineItemProps<{ id: string }>) {
     },
   });
   const control = useMutation({
-    mutationFn: async (control: MeetingAction) => (await invoke({ ...target, control })).meeting ?? null,
+    mutationFn: async (control: MeetingAction) => (await invoke({ ...target, control, locale: locale.toLowerCase().startsWith("zh") ? "zh" : "en" })).meeting ?? null,
     onSuccess: (meeting) => { cache.setQueryData(key, meeting); },
     onSettled: () => { void cache.invalidateQueries({ queryKey: key }); },
   });

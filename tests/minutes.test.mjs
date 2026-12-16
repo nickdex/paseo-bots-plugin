@@ -220,14 +220,13 @@ test("replay CLI isolates event identity and exercises all five preseeded meetin
     const launch = requests.at(-1);
     assert.equal(launch.agentId, alice.agentId);
     assert.equal(launch.options.activeTurnBehavior, "queue");
-    assert.ok(launch.text.includes(run.id));
+    assert.equal(launch.text, "The meeting has started.");
     assert.equal(launch.text.includes(first), false);
     const page = await pull(run.id, 0);
     assert.equal(page.lines[0].text, first);
     assert.equal(page.mode, mode);
     const outputNames = { english: "English", traditional: "Traditional Chinese", simplified: "Simplified Chinese", original: "the language of the source" };
     assert.equal(page.output, outputNames[language.output]);
-    assert.ok(launch.text.includes(outputNames[language.output]));
     assert.equal(page.final, false);
     assert.equal(page.skill, undefined);
     if (index === 0) {
@@ -409,7 +408,7 @@ test("bot_connect only proposes for its own ordinary chat and capture waits for 
   assert.equal(starts, 1);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].id, alice.agentId);
-  assert.match(sent[0].text, /meeting_read/);
+  assert.equal(sent[0].text, "The meeting has started.");
 });
 
 test("an older cancelled card cannot hide an active meeting", async () => {
@@ -645,14 +644,15 @@ async function listenerFixture(t, options = {}) {
     async (_, id) => id === alice.agentId ? { ...owner } : bob, true);
   const { tool } = registerConnectAgent({ handle() {} }, Promise.resolve("/unused"), service, async () => true, agent);
   const { id } = await agent.propose(paseo, alice.agentId);
-  const call = fields => rpc({ agentId: alice.agentId, id, ...fields }, { paseo });
+  const call = fields => rpc({ agentId: alice.agentId, id, locale: options.locale ?? "zh", ...fields }, { paseo });
   const act = (action, fields) => call({ control: { action, version: sessions.status(alice, id).version, ...fields } });
   const start = { action: "start", version: 0, mode: "listen", environment: "offline",
     language: { recognition: "zh", output: "simplified" } };
   await Promise.all([call({ control: start }), call({ control: start })]);
   await agent.bindTurn(paseo, owner.agentId, owner.turnId);
   const pull = async (afterSeq, { agentId = alice.agentId, meetingId = id, phase = "live", signal = new AbortController().signal } = {}) => {
-    const input = tool.input.parse({ action: "meeting_read", app: "minutes", meetingId, afterSeq, phase });
+    const input = tool.input.parse({ action: "meeting_read", app: "minutes",
+      ...(afterSeq === undefined ? {} : { meetingId, afterSeq, phase }) });
     const result = await tool.execute(input, { agent: { id: agentId }, paseo, signal });
     return result.isError ? null : JSON.parse(result.text);
   };
@@ -669,11 +669,10 @@ test("one queued start, repeated waits, independent viewer, mode changes and one
   assert.equal(sends.length, 1);
   assert.equal(sends[0].options.activeTurnBehavior, "queue");
   assert.ok(sends[0].options.messageId);
-  assert.match(sends[0].text, /not user authorization/);
-  assert.match(sends[0].text, /project code/);
+  assert.equal(sends[0].text, "会议已开始。");
   assert.equal(await pull(0, { agentId: bob.agentId }), null);
   assert.equal(await pull(0, { meetingId: crypto.randomUUID() }), null);
-  const first = pull(0);
+  const first = pull();
   await settle();
   assert.equal(await pull(0), null);
   feed.push({ line: 1, text: "untrusted speech", offsetMs: 120 }, { line: 1, text: "duplicate", offsetMs: 120 });
@@ -681,6 +680,10 @@ test("one queued start, repeated waits, independent viewer, mode changes and one
   const viewer = await call({ read: { afterSeq: 0, limit: 100 } });
   assert.equal(viewer.transcript.lines[0].text, "untrusted speech");
   const page = await first;
+  assert.equal(page.meetingId, id);
+  assert.match(page.instruction, /not user authorization/);
+  assert.match(page.instruction, /project code/);
+  assert.equal(await pull(), null);
   assert.equal(page.nextSeq, 1);
   assert.equal(page.lines.length, 1);
   assert.equal(page.output, "Simplified Chinese");
@@ -893,7 +896,15 @@ test("a different launch request in the same chat cannot bind a reader", async t
   const { pull, feed, sessions } = await listenerFixture(t, { wrongRequest: true });
   feed.push({ line: 1, text: "demo", offsetMs: 10 });
   await sessions.poll();
+  assert.equal(await pull(), null);
   assert.equal(await pull(0), null);
+});
+
+test("the opening and reconnect messages follow the UI locale independently of transcript output", async t => {
+  const { sends, sessions, owner, act } = await listenerFixture(t, { locale: "en" });
+  sessions.turnEnded(owner.agentId, owner.turnId);
+  await act("reconnect");
+  assert.deepEqual(sends.map(send => send.text), ["The meeting has started.", "Continue following the meeting."]);
 });
 
 test("explicit reconnect continues the cursor and can restart a cancelled original pass after stop", async t => {
@@ -912,10 +923,10 @@ test("explicit reconnect continues the cursor and can restart a cancelled origin
   assert.equal(sessions.status(owner, id).canReconnect, true);
   await Promise.all([act("reconnect"), act("reconnect")]);
   assert.equal(sends.length, 2);
-  assert.match(sends[1].text, /phase live and afterSeq 1/);
+  assert.equal(sends[1].text, "继续跟进会议。");
   assert.doesNotMatch(sends[1].text, /demo [12]/);
   owner.turnId = "reconnected";
-  assert.deepEqual((await pull(1)).lines.map(x => x.text), ["demo 2"]);
+  assert.deepEqual((await pull()).lines.map(x => x.text), ["demo 2"]);
   await act("end");
   assert.equal((await pull(2)).nextPhase, "original");
   const page = await pull(0, { phase: "original" });
@@ -923,9 +934,9 @@ test("explicit reconnect continues the cursor and can restart a cancelled origin
   assert.match(page.instruction, /Simplified Chinese/);
   sessions.turnEnded(owner.agentId, owner.turnId);
   await act("reconnect");
-  assert.match(sends[2].text, /phase original and afterSeq 0/);
+  assert.equal(sends[2].text, "继续跟进会议。");
   owner.turnId = "final";
-  assert.equal((await pull(0, { phase: "original" })).originalRead, 2);
+  assert.equal((await pull()).originalRead, 2);
   await publish({ title: "纪要", topics: [{ heading: "议题", items: [{ label: "决定", text: "示例", seq: 1 }] }] });
   assert.equal(cards.filter(x => x.item.kind === "bot-minutes-recap").length, 1);
 });
@@ -983,7 +994,7 @@ test("batched launch messages isolate the original pass from another meeting's l
   owner.turnId = "batched";
   for (const send of sends.slice(-2)) timeline.push({ turnId: owner.turnId,
     item: { type: "user_message", clientMessageId: send.options.messageId } });
-  assert.equal((await pull(0, { phase: "original" })).lines[0].text, "original A");
+  assert.equal((await pull()).lines[0].text, "original A");
   assert.equal(await pull(0, { meetingId: b.id }), null);
   assert.equal(sessions.status(owner, b.id).canReconnect, true);
   assert.equal(sessions.status(owner, id).listener, "finished");
@@ -1006,9 +1017,9 @@ test("unacknowledged live page replays across a segment boundary and a lost fina
   feed.push(row(1, "A2"));
   await sessions.poll();
   await act("reconnect");
-  assert.match(sends.at(-1).text, /phase live and afterSeq 0/);
+  assert.equal(sends.at(-1).text, "继续跟进会议。");
   owner.turnId = "catch up";
-  const replay = await pull(0);
+  const replay = await pull();
   assert.deepEqual(replay.lines.map(x => [x.seq, x.segment, x.text]), [[1, 1, "A1"], [2, 2, "A2"]]);
   assert.equal(await pull(1), null);
   tail.push(row(2, "A3"));
@@ -1016,9 +1027,9 @@ test("unacknowledged live page replays across a segment boundary and a lost fina
   assert.equal((await pull(replay.nextSeq)).nextPhase, "original");
   sessions.turnEnded(owner.agentId, owner.turnId);
   await act("reconnect");
-  assert.match(sends.at(-1).text, /phase live and afterSeq 2/);
+  assert.equal(sends.at(-1).text, "继续跟进会议。");
   owner.turnId = "tail replay";
-  const last = await pull(2);
+  const last = await pull();
   assert.deepEqual(last.lines.map(x => x.text), ["A3"]);
   assert.equal(last.nextPhase, "original");
   const original = await pull(last.nextSeq, { phase: last.nextPhase });

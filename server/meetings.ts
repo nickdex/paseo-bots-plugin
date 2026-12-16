@@ -150,8 +150,7 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
       run.times = [];
       run.skillReady = false;
     }
-    return { messageId: run.request, phase: run.originalSeq === undefined ? "live" : "original",
-      afterSeq: run.originalSeq ?? run.confirmedSeq };
+    return { messageId: run.request };
   }
 
   function pending(agentId: string) {
@@ -210,8 +209,18 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
     if (run && !run.view.published && (request ? run.request === request : run.turnId === owner.turnId)) void finish(run, "interrupted");
   }
 
-  async function listen(owner: MeetingOwner, id: string, afterSeq: number, connection: string,
-    signal: AbortSignal, verify: () => Promise<boolean>, phase: "live" | "original" = "live") {
+  async function listen(owner: MeetingOwner, id: string | undefined, afterSeq: number | undefined, connection: string,
+    signal: AbortSignal, verify: () => Promise<boolean>, phase?: "live" | "original") {
+    if (id === undefined && afterSeq === undefined && phase === undefined && owner.turnId) {
+      const start = [...runs.values()].find(run => run.owner.agentId === owner.agentId &&
+        run.owner.botId === owner.botId && run.turnId === owner.turnId && run.view.listener === "starting");
+      if (!start) return;
+      id = start.view.id;
+      phase = start.originalSeq === undefined ? "live" : "original";
+      afterSeq = start.originalSeq ?? start.confirmedSeq;
+    }
+    if (id === undefined || afterSeq === undefined) return;
+    phase ??= "live";
     const run = owned(owner, id);
     if (!run || run.reading || !run.view.listener || run.connection !== connection ||
         visible(run).listener === "interrupted" ||

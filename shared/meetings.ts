@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { connectLocale } from "./connect.ts";
 import { minutesLanguage, minutesOutput } from "./minutes-language.ts";
 
 export const meetingEnvironment = z.enum(["online", "offline"]);
@@ -36,7 +37,7 @@ export const meetingRecapKind = "bot-minutes-recap";
 export const meetingRpc = defineRpc({
   name: "bot-minutes-meeting",
   input: z.union([
-    meetingCard.extend({ agentId: z.string().min(1), control: meetingAction.optional(),
+    meetingCard.extend({ agentId: z.string().min(1), control: meetingAction.optional(), locale: connectLocale.optional(),
       read: z.object({ afterSeq: version, beforeSeq: z.int().positive().optional(), limit: z.int().min(1).max(100) }).optional() }),
     z.strictObject({ replayDraft: z.literal(true), agentId: z.string().min(1), environment: meetingEnvironment.optional(), mode: meetingMode.optional() }),
   ]),

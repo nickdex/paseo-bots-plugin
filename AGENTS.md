@@ -1,5 +1,9 @@
 # Paseo Bots development guidelines
 
+## Background chats
+
+- Support foreground and background Bot chats by default. Only restrict background chats when the user explicitly requests it. Apply the same Bot ownership checks and user confirmation requirements in both contexts.
+
 ## Network requests
 
 - Outbound requests during development, debugging, and runtime must use the proxy environment inherited from the launching terminal. Read `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and their lowercase equivalents, and honor `NO_PROXY` and `no_proxy`. Ordinary local loopback services connect directly through the exclusion rules.

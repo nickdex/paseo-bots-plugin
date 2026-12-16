@@ -78,8 +78,8 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   const workspace = { id: "wks-1", agents: { async create({ agentId, metadata }) {
     const extra = request("extra", metadata, { background: true });
     await open({ request: extra }, { paseo });
-    assert.deepEqual(toolNames(extra), readers);
-    assert.equal(extra.appendSystemPrompt, undefined);
+    assert.deepEqual(toolNames(extra), ["bot_connect", ...readers].sort());
+    assert.ok(!extra.appendSystemPrompt.join(" ").includes("a personal bot in Paseo"));
     opened = request(agentId, metadata);
     await open({ request: opened }, { paseo });
     return { id: agentId, address: { serverId: "host" } };
@@ -93,9 +93,9 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     projects: { list: async () => ({ projects: [{ projectId: "project", projectRootPath: root }] }) },
     workspaces: {
       list: async () => ({ entries: [] }),
-      ref: () => ({
+      ref: (id) => ({
         ...workspace,
-        refresh: async () => ({ background: true, title: "Bot", projectRootPath: root, workspaceDirectory: cwd }),
+        refresh: async () => ({ id, background: true, title: "Bot", projectRootPath: id === workspace.id ? root : home, workspaceDirectory: cwd }),
       }),
       create: async (options) => {
         createdWorkspaces.push(options.source);
@@ -222,6 +222,45 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   assert.deepEqual(createdWorkspaces, [{ kind: "directory", path: cwd, projectId: "project" }]);
   assert.ok(opened.tools.some(({ name }) => name === "bot_mem_ls"));
   assert.ok(!opened.tools.some(({ name }) => name === "bot_memory"));
+
+  await t.test("a bound background Bot can propose a meeting and open its confirmation card", async () => {
+    const req = request(opened.agentId, metadata, { background: true });
+    const ref = paseo.agents.ref(req.agentId);
+    const agent = { ...(await ref.refresh()).agent, background: true };
+    const host = { ...paseo, agents: { ...paseo.agents, ref: () => ({ ...ref, refresh: async () => ({ agent }) }) } };
+    await open({ request: req }, { paseo: host });
+    const tool = req.tools.find(({ name }) => name === "bot_connect");
+    const result = await tool.execute({ app: "minutes", action: "meeting_start", task: "Start a meeting" },
+      { agent, paseo: host, signal: new AbortController().signal });
+    assert.ok(!result.isError, result.text);
+    await turnAfter({ agent, turnId: "meeting-proposal", outcome: { kind: "completed" } }, { paseo: host });
+    const card = reportEntries.findLast(({ item }) => item.kind === "bot-minutes-meeting").item;
+    const { meeting } = await handlers.get(card.kind)({ agentId: agent.id, id: card.data.id }, { paseo: host });
+    assert.equal(meeting.state, "draft");
+    for (const override of [{ projectRootPath: home }, { background: false }, { archivingAt: new Date().toISOString() }]) {
+      const outside = { ...host, workspaces: { ref: () => ({
+        refresh: async () => ({ id: workspace.id, workspaceDirectory: cwd, projectRootPath: root, background: true, ...override }),
+      }) } };
+      const blocked = await tool.execute({ app: "minutes", action: "meeting_start", task: "Start a meeting" },
+        { agent, paseo: outside, signal: new AbortController().signal });
+      assert.equal(blocked.isError, true, JSON.stringify(override));
+      assert.deepEqual(await handlers.get(card.kind)({ agentId: agent.id, id: card.data.id }, { paseo: outside }), {});
+    }
+  });
+
+  await t.test("Minutes follows Bot workspace membership independently of MCP access", async () => {
+    const req = request("background-helper", metadata, { background: true });
+    await open({ request: req }, { paseo });
+    assert.deepEqual(toolNames(req), ["bot_connect", ...readers].sort());
+    const tool = req.tools.find(({ name }) => name === "bot_connect");
+    const agent = { id: req.agentId, cwd, workspaceId: workspace.id, background: true, metadata };
+    const host = { ...paseo, agents: { ref: () => ({ refresh: async () => ({ agent }) }) } };
+    const context = { agent, paseo: host, signal: new AbortController().signal };
+    const input = { app: "minutes", action: "meeting_start", task: "Start a meeting" };
+    assert.ok(!(await tool.execute(input, context)).isError);
+    agent.workspaceId = "unrelated-project";
+    assert.equal((await tool.execute(input, context)).isError, true);
+  });
 
   await t.test("Connect only admits Bot chats and resumes the same validated request once", async () => {
     const ordinary = request("ordinary-connect", {}, { cwd: join(home, "project"), workspaceId: "project-workspace" });
@@ -460,9 +499,8 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   });
 
   for (const isolated of [
-    request("background-helper", metadata, { background: true }),
-    request("other-bot", { "personal-assistants.bot-id": "other" }),
-    request("other-workspace", metadata, { cwd: join(home, "other") }),
+    request("other-bot", { "personal-assistants.bot-id": "other" }, { workspaceId: "other-bot-workspace" }),
+    request("other-workspace", metadata, { cwd: join(home, "other"), workspaceId: "other-workspace" }),
   ]) {
     await open({ request: isolated }, { paseo });
     assert.deepEqual(toolNames(isolated), readers);
@@ -686,7 +724,9 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
           workspaces.set(id, handle);
           return handle;
         },
-        ref: (id) => workspaces.get(id),
+        ref: (id) => workspaces.get(id) ?? { refresh: async () => ({
+          id, background: true, projectRootPath: id === main.workspaceId ? root : join(home, "ordinary"), workspaceDirectory: cwd,
+        }) },
       },
     };
     function child(id, parent, overrides = {}) {
@@ -708,10 +748,14 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     const background = child("background-subagent", cross, { background: true });
     for (const agent of [same, cross]) {
       const req = await catalog(agent);
-      assert.deepEqual(toolNames(req), writers);
+      assert.deepEqual(toolNames(req), agent === same ? ["bot_connect", ...writers].sort() : writers);
       assert.deepEqual(req.mcpServers, {});
       assert.ok(!req.appendSystemPrompt.join(" ").includes("a personal bot in Paseo"));
     }
+    const meetingRequest = { app: "minutes", action: "meeting_start", task: "Start a meeting" };
+    const sameTools = await catalog(same);
+    assert.ok(!(await use(sameTools, same, "bot_connect", meetingRequest)).isError);
+    assert.equal((await use(sameTools, cross, "bot_connect", meetingRequest)).isError, true);
     const crossTools = await catalog(cross);
     const archived = child("archived-subagent", cross, { archivedAt: "2026-12-06T00:00:00Z" });
     assert.deepEqual(toolNames(await catalog(archived, { purpose: "history" })), []);
@@ -923,7 +967,7 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     agents.set(foreign.id, foreign);
     const foreignOpen = request(foreign.id, foreign.metadata, { workspaceId: foreign.workspaceId });
     await open({ request: foreignOpen }, { paseo: scoped });
-    assert.deepEqual(toolNames(foreignOpen), readers);
+    assert.deepEqual(toolNames(foreignOpen), ["bot_connect", ...readers].sort());
     assert.equal((await call("bot_delegate", { target: target.name, task: "Review" }, foreign)).text,
       "BOT_DELEGATION_SOURCE_UNAVAILABLE");
     assert.equal((await sidebar()).agent?.id, main.id);
@@ -1456,6 +1500,13 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
         return { agent };
       },
     }) } };
+    const connect = resumed.tools.find(({ name }) => name === "bot_connect");
+    scoped.workspaces = { ref: () => ({ refresh: async () => ({
+      id: workspaceId, background: true, projectRootPath: root, workspaceDirectory: botCwd,
+    }) }) };
+    const proposal = await connect.execute({ app: "minutes", action: "meeting_start", task: "Start a meeting" },
+      { agent, paseo: scoped, signal: new AbortController().signal });
+    assert.ok(!proposal.isError, proposal.text);
     for (const reason of ["refresh", "resume"]) {
       reopenReason = reason;
       const state = await rpc({ op: "mcp", id: bot.id, change: { action: "reopen" } }, { paseo: scoped });

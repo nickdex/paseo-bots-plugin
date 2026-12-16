@@ -407,18 +407,20 @@ export default function contribute(server: PluginServerContext) {
     return bots.find((bot) => isBotMember(store, bot, agent));
   }
 
-  async function meetingOwner(paseo: Paseo, agentId: string) {
-    if (!await currentSelfId(paseo).catch(() => undefined)) return;
-    const agent = (await paseo.agents.ref(agentId).refresh())?.agent;
-    if (agent?.id !== agentId || !foregroundDelegationSource(agent) || (agent as AgentIdentity).parentAgentId ||
-        agent.labels?.["paseo.parent-agent-id"] || agent.metadata?.[TEAM] || hasDelegationMarkers(agent) ||
-        mcpScheduleAgents.has(agentId)) return;
+  async function meetingChatBot(paseo: Paseo, workspaceId: string | null | undefined) {
+    if (!workspaceId || !paseo.workspaces) return;
+    const workspace = await paseo.workspaces.ref(workspaceId).refresh().catch(() => null);
+    const projectRoot = join(await dataPath, "bots");
     const store = await ready;
-    const bots = await store.list();
-    const bot = bots.find((item) => !item.archivedAt && item.agentId === agentId && isBotMember(store, item, agent))
-      ?? bots.find((item) => !item.archivedAt && isVerifiedSecondaryChat(item, agent) &&
-        agent.cwd === store.workspace(item.id) && !item.history.includes(agentId));
-    return bot && { botId: bot.id, agentId, name: bot.name,
+    return (await store.list()).find(bot => isBotWorkspace(workspace, store.workspace(bot.id), projectRoot));
+  }
+
+  async function meetingOwner(paseo: Paseo, agentId: string) {
+    const agent = (await paseo.agents.ref(agentId).refresh())?.agent;
+    if (agent?.id !== agentId) return;
+    const bot = await meetingChatBot(paseo, agent.workspaceId);
+    if (!bot) return;
+    return { botId: bot.id, agentId, name: bot.name,
       turnId: botTurns.get(agentId)?.turnId ?? agent.activeTurn?.turnId };
   }
 
@@ -2712,7 +2714,8 @@ export default function contribute(server: PluginServerContext) {
       metadata: request.metadata,
     };
     const bot = scheduledBot ?? await resolveBotForAgent(store, bots, identity);
-    if (scheduledBot || await canConnect(identity, context.paseo)) attachConnect(request);
+    if (scheduledBot || await canConnect(identity, context.paseo) ||
+        await meetingChatBot(context.paseo, identity.workspaceId)) attachConnect(request);
     if (!scheduledBot && foregroundDelegationSource(identity) &&
         (bot || ordinaryDelegationSource(store, bots, identity, join(await dataPath, "bots")))) {
       request.tools.push(delegate);

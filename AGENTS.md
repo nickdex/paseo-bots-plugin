@@ -11,6 +11,44 @@
 - These rules apply to HTTP APIs, WebSocket, IMAP, SMTP, and child processes. Pass proxy configuration explicitly to clients that cannot read it from the environment. Report proxy connection failures. Never fall back silently to a direct connection or hard-code proxy addresses or credentials.
 - When adding or changing a network entry point, verify the proxy path and `NO_PROXY` exclusions.
 
+## Design principles
+
+**Treat an unattractive UI, awkward animation, or an interaction that feels unnatural as a bug.**
+
+### Visual design
+
+- Never use small text purely for decoration.
+- Omit explanations that add no value.
+- Keep slogans off task screens unless they serve a clear purpose.
+- Leave enough space between elements to avoid crowding the screen.
+- Avoid turning every section into a card or nesting containers unnecessarily.
+- Use color, shadows, and gradients only when each serves a purpose.
+- Dense layouts are welcome when the visual hierarchy is clear.
+
+### Interaction design
+
+- Keep complexity under the hood and the interface as simple as possible.
+- Preserve spatial continuity in motion. Make it clear where an element comes from and where it goes.
+- Give immediate feedback after every user action.
+- Reveal secondary controls as needed.
+- Keep routine interactions understated. Save expressive touches for meaningful moments.
+
+### Product copy
+
+- Write conversationally. Express one idea per sentence.
+- Avoid the language of requirements documents, engineering jargon, and consulting reports.
+- Leave internal architecture and implementation details out of user-facing copy.
+- If you can cut 30% of the words without losing meaning, do it and look for more to cut.
+- Show users the result. Keep background work unobtrusive.
+
+### Product philosophy
+
+- A working feature is the bare minimum.
+- Use real product interactions in every demo whenever possible.
+- Even onboarding that users see only once deserves four or five rounds of refinement.
+- Use one consistent design language across the product.
+- AI handles implementation. People lead product decisions and make the final aesthetic calls.
+
 ## UI baseline
 
 - Read [DESIGN.md](DESIGN.md) before designing, implementing, or reviewing UI changes.

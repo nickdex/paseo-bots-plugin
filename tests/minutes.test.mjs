@@ -488,6 +488,14 @@ test("native event pages reject absent identity, a changed status and historic s
     await put("controls.json", { [flag]: true });
     await assert.rejects(driver.check("online", language), issue);
   }
+  for (const microphone of ["denied", "restricted", "unknown"]) {
+    await put("controls.json", { microphone });
+    await assert.rejects(driver.check("offline", language), /permission/);
+  }
+  await put("controls.json", { microphone: "not_determined" });
+  assert.equal((await driver.check("offline", language)).device, "Fixture microphone");
+  await put("controls.json", { microphone: "not_determined", lost: true });
+  await assert.rejects(driver.check("offline", language), /source/);
   await put("controls.json", { freeze: true });
   const fixture = join(root, "fixture.toml");
   await writeFile(fixture, '[live_transcript]\nrecording_sidecar = false');
@@ -501,7 +509,7 @@ test("native event pages reject absent identity, a changed status and historic s
   assert.ok(Date.now() >= tap.readyAt);
   assert.equal(await segment.stop(), true);
   await rm(fixture);
-  await put("controls.json", { freeze: true });
+  await put("controls.json", { freeze: true, microphone: "not_determined" });
   await put("events.seq", 51);
   segment = await driver.start("offline", randomUUID(), language);
   const status = JSON.parse(await readFile(join(root, "recording.json"), "utf8"));

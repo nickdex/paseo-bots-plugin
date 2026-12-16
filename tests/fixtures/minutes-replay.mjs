@@ -44,7 +44,7 @@ if (command === "--version") {
   const route = readFileSync(process.env.MINUTES_CONFIG_PATH, "utf8").includes("core-audio-tap")
     ? "Core Audio Process Tap" : "Fixture route";
   output({ intent, input_device: (flags.virtual ? "Loopback" : "Fixture microphone") + (call ? " + " + route : ""),
-    microphone_permission: flags.denied ? "not_determined" : "granted", screen_recording_permission: "granted",
+    microphone_permission: flags.denied ? "denied" : flags.microphone ?? "granted", screen_recording_permission: "granted",
     system_audio_ready: call && !flags.noSystem, allow_degraded: false,
     blocking_reason: flags.lost || flags.noSidecar ? "unavailable" : null, blocking_kind: flags.missingModel ? "model" : null });
 } else if (command === "transcript" && args.includes("--status")) {

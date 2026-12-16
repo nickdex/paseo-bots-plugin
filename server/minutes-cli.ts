@@ -140,7 +140,8 @@ export function createMinutesCli({ replay, onDisconnect }: { replay?: string; on
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-    if (info.microphone_permission !== "granted" || (online && info.screen_recording_permission !== "granted")) throw new Error("permission");
+    if (!["granted", "not_determined"].includes(info.microphone_permission) ||
+        (online && info.screen_recording_permission !== "granted")) throw new Error("permission");
     if (info.blocking_kind === "model") throw new Error("model");
     const [device, system, extra] = info.input_device.split(" + ");
     if (info.intent !== intent || info.allow_degraded || info.blocking_kind || info.blocking_reason || extra !== undefined ||

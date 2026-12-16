@@ -3,6 +3,7 @@ import { Platform, Pressable, View, type ScrollView as NativeScrollView, type Vi
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, useTranslation, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import * as HostUI from "@getpaseo/plugin/client/ui";
+import { luminance } from "./colors";
 import { meetingDocument } from "./meeting-document";
 import { meetingEnvironment, meetingMode, meetingRpc, type MeetingAction, type MeetingRecap, type MeetingSnapshot } from "../shared/meetings";
 import { MinutesLanguageFields } from "./minutes-language";
@@ -260,7 +261,11 @@ function MeetingControls({ theme, meeting, busy, failed, send, onTranscript }: {
   const copy = meetingOutputCopy(meeting.language.output, locale);
   const submit = (action: Control) => send({ ...action, version: meeting.version });
   const stop = () => { setEditing(false); submit({ action: "end" }); };
-  const end = <Button theme={theme} danger quiet={change} label={t("minutesEnd")} minTouchHeight={44} disabled={busy} onPress={stop} />;
+  const { statusDanger, surface0 } = theme.colors;
+  const endTheme = { ...theme, colors: { ...theme.colors, border: statusDanger + "55",
+    surface1: statusDanger + (luminance(surface0) < 0.5 ? "29" : "1f"), surface2: statusDanger + "40" } };
+  const end = <Button theme={endTheme} danger label={t("minutesEnd")} minTouchHeight={44} disabled={busy} onPress={stop}
+    icon={<View style={{ width: 11, height: 11, borderRadius: 2, backgroundColor: statusDanger }} />} />;
   const modeOptions = <View accessibilityRole="radiogroup" accessibilityLabel={t("minutesMode")} style={{ gap: 8 }}>
     {meetingMode.options.map((item) => <Choice key={item} theme={theme} label={t(modes[item])}
       detail={item === "called" ? t(hints.called, { name: meeting.name }) : t(hints[item])}
@@ -342,7 +347,7 @@ function MeetingControls({ theme, meeting, busy, failed, send, onTranscript }: {
     icon={state === "stopping" ? "Clock" : "CircleAlert"} title={t(state === "stopping" ? "minutesStopping" : "minutesStopFailed")}>
     <ModalText theme={theme} wrap>{state === "stopping" ? t("minutesStopCheck") : t("minutesStillRecording", { host: meeting.host }) + demo}</ModalText>
     {inspect && <Muted theme={theme}>{t("minutesInspectHint", { host: meeting.host })}</Muted>}
-    {meeting.stopRetries > 0 && <Muted theme={theme}>{t("minutesStopRetryFailed")}</Muted>}
+    {state === "stopFailed" && meeting.stopRetries > 0 && <Muted theme={theme}>{t("minutesStopRetryFailed")}</Muted>}
     {error}
     {state === "stopFailed" && <View style={footer}>
       {!inspect && <Button theme={theme} quiet label={t("minutesInspect")} onPress={() => setInspect(true)} />}
@@ -391,7 +396,7 @@ function MeetingControls({ theme, meeting, busy, failed, send, onTranscript }: {
       {meeting.gap && <ModalText theme={theme} wrap>{gapText(copy, meeting.gaps)}</ModalText>}
       {error}
       <View style={footer}>
-        <Button theme={theme} quiet label={t(lost ? "minutesRecover" : paused ? "minutesResume" : "minutesPause")} busy={busy}
+        <Button theme={theme} quiet minTouchHeight={44} label={t(lost ? "minutesRecover" : paused ? "minutesResume" : "minutesPause")} busy={busy}
           onPress={() => submit({ action: lost ? "recover" : paused ? "resume" : "pause" })} />
         {end}
       </View>

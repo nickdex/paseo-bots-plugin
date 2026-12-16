@@ -1,7 +1,7 @@
 {
   "name": "personal-assistants",
   "private": true,
-  "version": "0.7.0-beta.10",
+  "version": "0.7.0-beta.11",
   "license": "MIT",
   "files": [
     "paseo-plugin.json",

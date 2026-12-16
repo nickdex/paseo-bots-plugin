@@ -1,5 +1,5 @@
 import { staticLayers } from "../shared/avatar";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref, type RefObject } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { Image, AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, View, useWindowDimensions, type LayoutChangeEvent, type ScrollView as NativeScrollView, type PressableStateCallbackType, type TextInput as NativeTextInput, type TextInputProps } from "react-native";
@@ -219,7 +219,7 @@ export function InfoLabel({ theme, label, help, compact }: {
 }
 
 export function Button({ theme, label, onPress, icon, primary, danger, disabled, iconOnly, tooltip, busy, quiet, outline, accessibleLabel, compact, matchField, fullWidth, minTouchHeight }: {
-  theme: Theme; label: string; onPress(): void; icon?: string; primary?: boolean; danger?: boolean;
+  theme: Theme; label: string; onPress(): void; icon?: string | ReactElement; primary?: boolean; danger?: boolean;
   disabled?: boolean; iconOnly?: boolean; busy?: boolean; quiet?: boolean; outline?: boolean; accessibleLabel?: string; compact?: boolean; matchField?: boolean; fullWidth?: boolean; minTouchHeight?: number;
   tooltip?: { hovered: string | null; setHovered(value: string | null): void };
 }) {
@@ -227,7 +227,7 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
   const { fontFamily, fontSize, target } = useUiMetrics();
   const size = matchField ? fieldMinHeight(target, fontSize) : compact ? Math.max(28, Math.ceil(fontSize * 1.4)) : target;
   const buttonSize = Math.max(tooltip && iconOnly ? 44 : 0, minTouchHeight ?? 0, size);
-  const insetHover = buttonSize > size;
+  const insetHover = iconOnly && buttonSize > size;
   const anchor = useRef<View>(null);
   const tipId = useId();
   const [focused, setFocused] = useState(false);
@@ -236,7 +236,8 @@ export function Button({ theme, label, onPress, icon, primary, danger, disabled,
   const filled = primary && !danger;
   const tint = filled ? colors.accentForeground : danger ? colors.statusDanger
     : quiet || iconOnly ? colors.foregroundMuted : colors.foreground;
-  const glyph = busy ? <ActivityIndicator size={14} color={tint} /> : icon && <Icon name={icon} size={16} color={tint} />;
+  const glyph = busy ? <ActivityIndicator size={14} color={tint} />
+    : typeof icon === "string" ? <Icon name={icon} size={16} color={tint} /> : icon;
   return <>
     <RnrButton accessibilityLabel={accessibleLabel ?? label} accessibilityState={{ disabled: disabled || busy, busy }}
       ref={anchor} onHoverIn={tooltip ? () => tooltip.setHovered(tipId) : undefined}

@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { access, constants, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, constants, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { parse, stringify } from "smol-toml";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -242,6 +242,12 @@ export function createMinutesCli({ replay, onDisconnect }: { replay?: string; on
             native: native?.[index] };
         });
       }
+      async function stopped() {
+        if (!closed) return false;
+        const [current, state] = await Promise.all([status(), capture()]);
+        return (!current.active || (current.pid !== child.pid && !!current.session_id && current.session_id !== bound?.session_id)) &&
+          (!state.recording || (state.pid !== null && state.pid !== child.pid));
+      }
       const segment: MeetingSegment = {
         device: ready.device,
         async read() {
@@ -262,17 +268,26 @@ export function createMinutesCli({ replay, onDisconnect }: { replay?: string; on
         originalMissing: () => !original || original.failed,
         originalConfirmed: () => original?.confirmed === true,
         incomplete: () => uncertain || (closed && lastLine < expected),
-        async stop() {
+        stopped,
+        async stop(retry) {
           if (!signalled) {
-            signalled = true;
             await verify().catch(() => { uncertain = true; });
-            if (!closed) child.kill("SIGINT");
+            if (!closed) signalled = child.kill("SIGINT");
+          } else if (retry && !closed && child.pid && bound) {
+            // A second SIGINT forces Minutes to quit. Publish its PID-scoped stop request atomically instead.
+            await verify();
+            const temp = await mkdtemp(join(root, ".stop-"));
+            try {
+              const path = join(temp, "recording.stop");
+              await writeFile(path, "stop-pid:" + child.pid, { mode: 0o600 });
+              if (!closed) await rename(path, join(root, "recording.stop"));
+            } finally {
+              await rm(temp, { recursive: true, force: true });
+            }
           }
           await original?.close();
           await Promise.race([exit, delay(2000, undefined, { ref: false })]);
-          const [current, state] = await Promise.all([status(), capture()]);
-          return closed && (!current.active || (current.pid !== child.pid && !!current.session_id && current.session_id !== bound?.session_id)) &&
-            (!state.recording || (state.pid !== null && state.pid !== child.pid));
+          return stopped();
         },
       };
       try {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { appendFileSync, linkSync, readFileSync, readdirSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, readFileSync, readdirSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = process.env.PASEO_BOTS_MINUTES_REPLAY_DIR;
@@ -102,17 +102,23 @@ if (command === "--version") {
     write(progress, { file: previous.file, offset: index });
   }
   const timer = setInterval(tick, Number(process.env.PASEO_BOTS_MINUTES_REPLAY_INTERVAL) || 800);
-  process.on("SIGINT", () => {
-    appendFileSync(join(root, "interrupts"), "I");
-    const finish = () => {
-    if (read(controls, {}).stopFails) return setTimeout(finish, 80);
+  function finish() {
+    if (read(controls, {}).stopFails) return;
     clearInterval(timer);
     const current = read(record, {});
     if (current.session_id === session) unlinkSync(record);
     process.exit(0);
-    };
+  }
+  process.on("SIGINT", () => {
+    appendFileSync(join(root, "interrupts"), "I");
     finish();
   });
+  const sentinel = join(root, "recording.stop");
+  setInterval(() => {
+    if (!existsSync(sentinel) || readFileSync(sentinel, "utf8") !== "stop-pid:" + process.pid) return;
+    unlinkSync(sentinel);
+    finish();
+  }, 50);
 } else {
   throw new Error("Unsupported replay command");
 }

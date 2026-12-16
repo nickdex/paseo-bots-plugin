@@ -5,6 +5,36 @@ import { createMeetings } from "../server/meetings.ts";
 const alice = { agentId: "chat-a", botId: "alice", name: "Da5id" };
 const bob = { agentId: "chat-b", botId: "bob", name: "Bob" };
 
+test("a slow stop keeps checking after timeout and releases the host without another click", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  let closed = false;
+  let requests = 0;
+  const meetings = createMeetings({ simulated: true, async start() {
+    return {
+      async read() { return []; },
+      async stop() { requests++; return closed; },
+      async stopped() { return closed; },
+    };
+  } }, { pollMs: 60_000 });
+  t.after(() => { closed = true; return meetings.dispose(); });
+  const draft = meetings.propose(alice);
+  const start = { action: "start", version: 0, environment: "offline", mode: "listen" };
+  const live = await meetings.act(alice, draft.id, start);
+  const stopping = await meetings.act(alice, draft.id, { action: "end", version: live.version });
+  assert.equal(stopping.state, "stopping");
+  t.mock.timers.tick(29_999);
+  await meetings.poll();
+  assert.equal(meetings.status(alice, draft.id).state, "stopping");
+  t.mock.timers.tick(1);
+  await meetings.poll();
+  assert.equal(meetings.status(alice, draft.id).state, "stopFailed");
+  closed = true;
+  await meetings.poll();
+  assert.equal(meetings.status(alice, draft.id).state, "done");
+  assert.equal(requests, 1);
+  assert.equal((await meetings.act(bob, meetings.propose(bob).id, start)).state, "active");
+});
+
 test("confirmation claims one host; stopping retains ownership until verified", async () => {
   let attempts = 0;
   let ready = true;
@@ -89,7 +119,7 @@ test("raw lines remain scoped, duplicate lines are dropped and stale segments ca
 test("replay CLI isolates event identity and exercises all five preseeded meetings", {
   skip: !process.env.MINUTES_DEMO_OUTPUT,
 }, async (t) => {
-  const { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
@@ -130,7 +160,11 @@ test("replay CLI isolates event identity and exercises all five preseeded meetin
     assert.doesNotMatch(result.text, /FOREIGN CONTENT/);
     return JSON.parse(result.text);
   }
-  const flags = (values) => writeFile(join(root, "controls.json"), JSON.stringify(values));
+  const flags = async (values) => {
+    const temp = join(root, "controls.tmp");
+    await writeFile(temp, JSON.stringify(values));
+    await rename(temp, join(root, "controls.json"));
+  };
   t.after(async () => {
     await flags({});
     await meetings.dispose();
@@ -204,8 +238,14 @@ test("replay CLI isolates event identity and exercises all five preseeded meetin
       await flags({});
       run = await ctl("recover");
       assert.equal(run.state, "active");
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
       await flags({ stopFails: true });
       run = await ctl("pause");
+      assert.equal(run.state, "stopping");
+      t.mock.timers.tick(30_000);
+      await meetings.poll();
+      t.mock.timers.reset();
+      run = meetings.status(alice, run.id);
       assert.equal(run.state, "stopFailed");
       await flags({});
       run = await ctl("retryStop");
@@ -507,7 +547,18 @@ test("native event pages reject absent identity, a changed status and historic s
   assert.equal(segment.device, "Fixture microphone");
   assert.deepEqual(tap.sources, ["Fixture microphone", "auto"]);
   assert.ok(Date.now() >= tap.readyAt);
-  assert.equal(await segment.stop(), true);
+  await put("controls.json", { freeze: true, stopFails: true });
+  assert.equal(await segment.stop(), false);
+  await put("controls.json", { freeze: true });
+  try {
+    await put("recording.json", { ...tap, session_id: "different-session" });
+    await assert.rejects(segment.stop(true), /binding/);
+    await assert.rejects(readFile(join(root, "recording.stop")), { code: "ENOENT" });
+  } finally {
+    await put("recording.json", tap);
+    assert.equal(await segment.stop(true), true);
+  }
+  assert.equal(await readFile(join(root, "interrupts"), "utf8"), "I");
   await rm(fixture);
   await put("controls.json", { freeze: true, microphone: "not_determined" });
   await put("events.seq", 51);

@@ -16,7 +16,8 @@ export type MeetingSegment = {
   originalConfirmed?(): boolean;
   remoteMissing?(): boolean;
   readFinal?(): Promise<TranscriptLine[]>;
-  stop(): Promise<boolean>;
+  stop(retry?: boolean): Promise<boolean>;
+  stopped?(): Promise<boolean>;
 };
 export type MeetingDriver = {
   simulated: boolean;
@@ -57,6 +58,7 @@ type Run = {
   started?: number;
   pausedAt?: number;
   ended?: number;
+  stopDeadline?: number;
   stopFor?: "pause" | "end" | "restart" | "revoke";
   cursor: number;
   log: ReturnType<typeof createTranscript>;
@@ -351,12 +353,17 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
   async function stop(run: Run, goal: NonNullable<Run["stopFor"]>, retry = false) {
     run.stopFor = goal;
     transition(run, "stopping");
+    run.stopDeadline = Date.now() + 30_000;
+    if (run.segment && !await run.segment.stop(retry).catch(() => false)) {
+      if (retry) run.view.stopRetries++;
+      if (!run.segment.stopped || run.revoked) transition(run, "stopFailed", "stop");
+      return;
+    }
+    await finishStop(run, goal);
+  }
+
+  async function finishStop(run: Run, goal: NonNullable<Run["stopFor"]>) {
     if (run.segment) {
-      if (!await run.segment.stop().catch(() => false)) {
-        if (retry) run.view.stopRetries++;
-        transition(run, "stopFailed", "stop");
-        return;
-      }
       if (goal === "pause" || goal === "end") {
         if (run.segment.readFinal) {
           try {
@@ -447,15 +454,17 @@ export function createMeetings(driver: MeetingDriver, options: { pollMs?: number
 
   let reading = false;
   async function poll() {
-    const retryRevoked = active?.revoked && active.view.state === "stopFailed";
-    if (reading || (active?.view.state !== "active" && !retryRevoked)) return;
+    if (reading || !active || !["active", "stopping", "stopFailed"].includes(active.view.state)) return;
     reading = true;
     try {
       await queue(async () => {
         const run = active;
         if (!run) return;
-        if (run.revoked && run.view.state === "stopFailed") {
-          await stop(run, "revoke");
+        if ((run.view.state === "stopping" || run.view.state === "stopFailed") && run.stopFor) {
+          if (run.segment?.stopped) {
+            if (await run.segment.stopped().catch(() => false)) await finishStop(run, run.stopFor);
+            else if (run.view.state === "stopping" && Date.now() >= run.stopDeadline!) transition(run, "stopFailed", "stop");
+          } else if (run.revoked) await stop(run, "revoke");
           return;
         }
         if (run.revoked || run.view.state !== "active") return;

@@ -1302,3 +1302,23 @@ test("custom profile shows the host library, chosen artwork and individual color
   assert.match(markup, /aria-label="customColor"/);
   client.clear();
 });
+
+test("Minutes shows its connection state under the name and its description below the actions", () => {
+  const { ConnectSettings } = loadModule(resolve(import.meta.dirname, "../client/connect"));
+  const client = new QueryClient();
+  client.setQueryData(["assistants", "", "mail-settings", "host"], { connections: [] });
+  const connected = { kind: "connected", account: "Demo", revision: "19f7fbee-c17f-4055-b82b-760836ff9f90" };
+  for (const [minutes, status, action] of [
+    [connected, "connectConnected", "connectDetails"],
+    [{ kind: "starting" }, "connectConnecting", "connectDetails"],
+    [{ kind: "connect" }, "", "connectAction"],
+  ]) {
+    client.setQueryData(["connect-apps", "host"], { minutes, composio: connected });
+    const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(ConnectSettings, { theme, hostId: "host", mailInitially: false })));
+    const text = markup.replace(/<[^>]+>/g, "");
+    assert.ok(text.includes(`Minutes${status}${action}connectMinutesDescription`), text);
+    assert.ok(text.includes("ComposioconnectConnectedconnectDetailsconnectComposioDescription"), text);
+  }
+  client.clear();
+});

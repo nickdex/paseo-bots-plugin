@@ -366,6 +366,7 @@ const translations = {
   connectOpenAuth: ["Open authorization page", "인증 페이지 열기", "打开授权页"],
   connectOpenNamedAuth: ["Open {{app}} authorization", "{{app}} 인증 페이지 열기", "打开 {{app}} 授权页"],
   connectAuthorizationLink: ["Authorization link", "인증 링크", "授权链接"],
+  connectConnecting: ["Connecting", "연결 중", "连接中"],
   connectConnected: ["Connected", "연결됨", "已连接"],
   connectConnectedTitle: ["{{app}} connected", null, "{{app}} 已连接"],
   connectContinue: ["Continue query", null, "继续查询"],

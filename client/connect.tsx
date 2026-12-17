@@ -185,7 +185,7 @@ function present(theme: Theme, ui: ConnectUI, app: ConnectApp, state: ConnectSta
       secondary: card && t("connectReturnToChat"),
       controls: <>{cancel}{button(t(card ? "connectOpenAuth" : "connectOpenNamedAuth", labels), () => link(state.url))}</>,
     };
-    case "starting": return { title: t("connectWaitingTitle", labels), status: t("loading"), controls: cancel };
+    case "starting": return { title: t("connectWaitingTitle", labels), status: t("connectConnecting"), controls: cancel };
     case "install_required": return app === "minutes" ? {
       title: t("connectInstall"), detail: t("minutesInstall"), controls: button(t("connectRecheck"), recheck),
     } : {
@@ -341,7 +341,8 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
             disabled={ui.busy} onPress={() => setDisconnecting(state)} />;
   const manageUrl = connected ? state.manageUrl : undefined;
   const panel = activeApp && state && present(theme, ui, activeApp, state, undefined, activeApp === "obsidian" ? () => setObsidianEditing(true) : undefined);
-  const preparing = state?.kind === "starting" || (state?.kind === "connect" && ui.busy && ui.action?.action === "begin");
+  const startingApp = ui.busy && ui.action?.action === "begin" ? ui.action.app : undefined;
+  const preparing = state?.kind === "starting" || (state?.kind === "connect" && startingApp === activeApp);
   function closeApp() {
     setActiveApp(undefined);
     setDisconnecting(undefined);
@@ -368,14 +369,14 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
     </View>}
     <SettingsCardGrid>
       {connectSettingsApps.map((app) => {
-        const item = query.data?.[app];
+        const item: ConnectState | undefined = startingApp === app ? { kind: "starting" } : query.data?.[app];
         if (!item) return null;
         const name = appName(app, t);
         const { status } = present(theme, ui, app, item);
         const working = item.kind === "starting" || item.kind === "waiting";
         const color = item.kind === "connected" ? theme.colors.statusSuccess : working ? theme.colors.accent : theme.colors.statusWarning;
-        return <ApplicationCard key={app} singleLine={app === "minutes"} theme={theme} name={name} detail={t(connectApps[app].description)} icon={connectApps[app].icon}
-          status={app !== "minutes" && status && <ConnectionStatus theme={theme} color={color}>{status}</ConnectionStatus>}
+        return <ApplicationCard key={app} theme={theme} name={name} detail={t(connectApps[app].description)} icon={connectApps[app].icon}
+          status={status && <ConnectionStatus theme={theme} color={color}>{status}</ConnectionStatus>}
           controls={<Button theme={theme} compact primary={item.kind === "connect"} outline={item.kind !== "connect"}
             label={t(item.kind === "connect" ? "connectAction" : "connectDetails")}
             accessibleLabel={t(item.kind === "connect" ? "connectNamed" : "connectAppDetails", { app: name })}

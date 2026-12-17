@@ -7,7 +7,7 @@ import { extname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { ToolSchema } from "@modelcontextprotocol/sdk/types.js";
-import { mockObsidianNetwork } from "./fixtures/obsidian-mcp.mjs";
+import { mockObsidianCli } from "./fixtures/obsidian-cli.mjs";
 import { mockSkillGit } from "./fixtures/skill-git.mjs";
 import { z } from "zod";
 import { createEventTasks, EVENT_RUN_KEY } from "../server/event-tasks.ts";
@@ -311,16 +311,11 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   });
 
   await t.test("Obsidian connects in the owning chat and writes only after confirmation", async (t) => {
-    const noProxy = process.env.no_proxy;
-    process.env.no_proxy = "127.0.0.1";
-    const { server: api, tool: obsidianTool, verify } = mockObsidianNetwork(t);
-    t.after(() => {
-      if (noProxy === undefined) delete process.env.no_proxy;
-      else process.env.no_proxy = noProxy;
-    });
-    const headers = { authorization: "Bearer fixture-obsidian-key" };
-    const checkKey = () => api.intercept({ path: "/", headers }).reply(200,
-      { service: "Obsidian Local REST API", authenticated: true, versions: { self: "5.6.0" } });
+    const install = await mockObsidianCli(t);
+    const file = join(home, "plugin-data", "personal-assistants", "connect", "obsidian.json");
+    await writeFile(file, JSON.stringify({
+      revision: randomUUID(), credential: { kind: "obsidian", account: "Obsidian", key: "old-secret" },
+    }));
     const agent = (await paseo.agents.ref(opened.agentId).refresh()).agent;
     const context = { agent, paseo, signal: new AbortController().signal };
     const tool = opened.tools.find(({ name }) => name === "bot_connect");
@@ -332,12 +327,24 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     await turnAfter({ agent, turnId: "obsidian-connect", outcome: { kind: "completed" } }, { paseo });
     const card = reportEntries.findLast(({ item }) => item.kind === "bot-connect-app").item.data;
     assert.equal(card.app, "obsidian");
-    const connect = { action: "connect-obsidian", key: "fixture-obsidian-key", card: { ...card, agentId: agent.id } };
+    const connect = { action: "connect-obsidian", card: { ...card, agentId: agent.id } };
     assert.equal((await rpc({ ...connect, card: { ...connect.card, agentId: "another-chat" } })).error, "CONNECT_UNAVAILABLE");
-    checkKey();
-    const connected = await rpc(connect);
+    await install("disabled");
+    assert.deepEqual(await rpc(connect), { obsidianIssue: "disabled" });
+    await install("many");
+    const choices = await rpc(connect);
+    assert.deepEqual(choices.vaults.map(v => v.name), ["Demo", "Other"]);
+    assert.doesNotMatch(JSON.stringify(choices), /\/demo/);
+    await install();
+    assert.equal((await rpc({ ...connect, vaults: [choices.vaults[1].id] })).obsidianIssue, "changed");
+    await install("many");
+    const connected = await rpc({ ...connect, vaults: choices.vaults.map(v => v.id) });
+    await install();
     assert.equal(connected.state.kind, "connected");
-    assert.doesNotMatch(JSON.stringify(connected), /fixture-obsidian-key/);
+    assert.deepEqual(connected.state.vaults, ["Demo", "Other"]);
+    assert.equal((await tool.execute(write, context)).isError, true);
+    change.vault = "Other";
+    assert.doesNotMatch(await readFile(file, "utf8"), /old-secret|"key"/);
     const resumed = await rpc({ action: "continue", card: connect.card, revision: connected.state.revision, locale: "zh" });
     assert.equal(resumed.resumed, true);
     assert.match(sentConnectQueries.at(-1).text, /Stage any write for confirmation/);
@@ -346,7 +353,8 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     async function stage(turnId) {
       assert.match((await tool.execute(write, context)).text, /awaiting confirmation/);
       await turnAfter({ agent, turnId, outcome: { kind: "completed" } }, { paseo });
-      const { id } = reportEntries.findLast(({ item }) => item.kind === "bot-obsidian-review").item.data;
+      const { id, change: proposed } = reportEntries.findLast(({ item }) => item.kind === "bot-obsidian-review").item.data;
+      assert.equal(proposed.vault, change.vault);
       return { id, agentId: agent.id };
     }
     const cancelled = await stage("obsidian-cancel");
@@ -356,15 +364,19 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
     const pending = await stage("obsidian-write");
     assert.deepEqual(await review({ ...pending, action: "status" }), { state: "pending" });
     assert.deepEqual(await review({ ...pending, agentId: "another-chat", action: "confirm" }), {});
-    checkKey();
-    obsidianTool("fixture-obsidian-key", "vault_write", { path: "Demo.md", content: "# Demo", ifNoneMatch: "*" }, { body: { message: "OK", version: "v2" } });
     const results = await Promise.all([review({ ...pending, action: "confirm" }), review({ ...pending, action: "confirm" })]);
     assert.deepEqual(results, [{ state: "done" }, { state: "done" }]);
 
+    const replaced = await stage("obsidian-reconnect");
+    const next = await rpc({ action: "disconnect-obsidian", revision: connected.state.revision, vault: "Other" });
+    assert.deepEqual(next.state.vaults, ["Demo"]);
+    assert.equal((await tool.execute(write, context)).isError, true);
+    change.vault = "Demo";
+    assert.notEqual(next.state.revision, connected.state.revision);
+    assert.deepEqual(await review({ ...replaced, action: "confirm" }), { state: "connection_changed" });
     const stale = await stage("obsidian-disconnect");
     await rpc({ action: "disconnect", app: "obsidian" });
     assert.deepEqual(await review({ ...stale, action: "confirm" }), { state: "connection_changed" });
-    verify();
   });
 
   await t.test("private MCP requires a trusted chat binding and keeps approval changes scoped", async (t) => {
@@ -508,14 +520,19 @@ test("only the Bot's bound or pending Agent receives its prompt and tools", asyn
   }
 
   await writeFile(join(home, "plugin-data", "personal-assistants", "connect", "obsidian.json"), JSON.stringify({
-    revision: randomUUID(), credential: { kind: "obsidian", account: "Obsidian", key: "fixture-obsidian-key" },
+    revision: randomUUID(), credential: { kind: "obsidian", account: "Demo", vaults: [{ account: "Demo", vaultId: "demo", basePath: "/demo/Demo" }] },
   }), { mode: 0o600 });
+  await mockObsidianCli(t);
   async function checkConnect(req, agent, host) {
     const tool = req.tools.find(({ name }) => name === "bot_connect");
     assert.ok(tool, "Bot chat exposes bot_connect");
     const input = { action: "discover", app: "obsidian", task: "List notes" };
     const result = await tool.execute(input, { agent, paseo: host });
     assert.ok(JSON.parse(result.text).tools.some(({ name }) => name === "read_obsidian_note"));
+    const read = await tool.execute({ ...input, action: "call", tool: "read_obsidian_note", args: { path: "Example.md" } }, { agent, paseo: host });
+    assert.equal(JSON.parse(read.text).markdown, "Example text");
+    const search = await tool.execute({ ...input, action: "call", tool: "search_obsidian_notes", args: { query: "Example" } }, { agent, paseo: host });
+    assert.equal(JSON.parse(search.text)[0].filename, "Example.md");
   }
 
   await t.test("Connect follows the bound Bot into the background", async () => {

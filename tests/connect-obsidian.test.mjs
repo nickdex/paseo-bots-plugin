@@ -1,61 +1,74 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mockObsidianNetwork } from "./fixtures/obsidian-mcp.mjs";
+import { mockObsidianCli } from "./fixtures/obsidian-cli.mjs";
 import { connectObsidian, obsidianProvider, readObsidian, writeObsidian } from "../server/connect-obsidian.ts";
-import { connectApps } from "../shared/connect.ts";
+import { connectApps, connectRpc } from "../shared/connect.ts";
 
-test("Obsidian verifies host authentication and uses conditional writes for Markdown notes", async (t) => {
-  const { server, tool, verify } = mockObsidianNetwork(t);
-  const env = process.env.no_proxy;
-  process.env.no_proxy = "127.0.0.1";
-  t.after(() => {
-    if (env === undefined) delete process.env.no_proxy;
-    else process.env.no_proxy = env;
-  });
+test("Connect accepts a keyless request and rejects legacy secrets", () => {
+  const request = { action: "connect-obsidian" };
+  assert.deepEqual(connectRpc.input.parse(request), request);
+  assert.equal(connectRpc.input.safeParse({ ...request, key: "secret" }).success, false);
+});
 
-  const headers = { authorization: "Bearer test-secret" };
+test("CLI refuses disabled, ambiguous and misrouted vaults", async (t) => {
+  const install = await mockObsidianCli(t);
   const signal = new AbortController().signal;
-  const status = (authenticated, version = "5.6.0") => ({ authenticated, service: "Obsidian Local REST API", versions: { self: version } });
-  server.intercept({ path: "/", headers }).reply(200, status(false));
-  await assert.rejects(connectObsidian("test-secret", signal), /OBSIDIAN_AUTH/);
-  server.intercept({ path: "/", headers }).reply(200, status(true, "5.5.2"));
-  await assert.rejects(connectObsidian("test-secret", signal), /OBSIDIAN_VERSION/);
-  server.intercept({ path: "/", headers }).reply(200, status(true));
-  const credential = await connectObsidian("test-secret", signal);
-  await assert.rejects(readObsidian(credential, "../private.md", signal), /OBSIDIAN_PATH/);
-  await assert.rejects(readObsidian(credential, ".obsidian/config.md", signal), /OBSIDIAN_PATH/);
-  server.intercept({ path: "/", headers }).reply(200, status(true));
-  const path = "Project notes/2026.12/log book.md";
-  tool("test-secret", "vault_read", { path }, { body: { path, content: "old body", version: "v1" } });
-  assert.deepEqual(await readObsidian(credential, path, signal), { path, markdown: "old body", version: "v1" });
+  await install("disabled");
+  await assert.rejects(connectObsidian(signal), /OBSIDIAN_CLI_DISABLED/);
+  await install("many");
+  await assert.rejects(connectObsidian(signal), /OBSIDIAN_VAULT/);
+  await install();
+  const credential = await connectObsidian(signal);
+  assert.equal(credential.account, "Demo");
+  await install("wrong");
+  await assert.rejects(writeObsidian(credential, { operation: "create", path: "Demo.md", markdown: "draft" }, signal),
+    /OBSIDIAN_CONNECTION_CHANGED/);
+  await assert.rejects(readObsidian(credential, "Demo.md", signal), /OBSIDIAN_CONNECTION_CHANGED/);
+  await assert.rejects(connectObsidian(AbortSignal.abort()), { name: "AbortError" });
+});
 
-  const matchingNote = { filename: "log book.md", score: -1, matches: [{ context: "project log" }] };
-  server.intercept({ method: "POST", path: "/search/simple/?query=project&contextLength=100&maxResults=20&maxMatchesPerFile=5", headers })
-    .reply(200, [matchingNote, { filename: ".obsidian/private.md", score: -1, matches: [] }]);
-  const tools = await obsidianProvider.tools(connectApps.obsidian, credential, { root: "", signal });
-  assert.deepEqual(tools.map(({ name }) => name), ["search_obsidian_notes", "read_obsidian_note"]);
-  assert.deepEqual(await obsidianProvider.read(connectApps.obsidian, credential, "search_obsidian_notes", { query: "project" }, { root: "", signal }), [matchingNote]);
-
-  server.intercept({ path: "/", headers }).reply(200, status(true));
-  tool("test-secret", "vault_write", { path: "new.md", content: "# New", ifNoneMatch: "*" }, { body: { message: "OK", version: "v2" } });
-  assert.equal(await writeObsidian(credential, { operation: "create", path: "new.md", markdown: "# New" }, signal), "done");
-
-  server.intercept({ path: "/", headers }).reply(200, status(true));
-  tool("test-secret", "vault_append", { path, content: "appendix", ifMatch: "v1" }, { isError: true, body: "If-Match named v1, but the file is now at version v2." });
-  assert.equal(await writeObsidian(credential, { operation: "append", path, markdown: "appendix", version: "v1" }, signal), "conflict");
-
-  server.intercept({ path: "/", headers }).reply(200, status(true));
-  tool("test-secret", "vault_write", { path, content: "replacement", ifMatch: "v1" }, new Error("socket closed"));
-  assert.equal(await writeObsidian(credential, { operation: "replace", path, markdown: "replacement", version: "v1" }, signal), "unknown");
-  verify();
-
-  const proxy = process.env.http_proxy;
-  process.env.no_proxy = "example.test";
-  process.env.http_proxy = "http://127.0.0.1:1";
-  try {
-    await assert.rejects(connectObsidian("test-secret", signal), /OBSIDIAN_PROXY/);
-  } finally {
-    if (proxy === undefined) delete process.env.http_proxy;
-    else process.env.http_proxy = proxy;
+test("CLI preserves exact Markdown and checks the reviewed content inside process", async (t) => {
+  const install = await mockObsidianCli(t);
+  const signal = new AbortController().signal;
+  const credential = await connectObsidian(signal);
+  for (const path of ["../private.md", ".obsidian/config.md", "a.js"]) {
+    await assert.rejects(readObsidian(credential, path, signal), /OBSIDIAN_PATH/);
   }
+  const path = "项目 笔记/日志.md";
+  const markdown = "# 中文 Command line interface is not enabled.\r\n\t`a`\\n'\");throw Error();//\n${x} 🙂\n";
+  const write = change => writeObsidian(credential, { path, markdown, ...change }, signal);
+  assert.equal(await write({ operation: "create" }), "done");
+  assert.equal(await write({ operation: "create" }), "conflict");
+  const note = await readObsidian(credential, path, signal);
+  assert.equal(note.markdown, markdown);
+  const matches = await obsidianProvider.read(connectApps.obsidian, credential, "search_obsidian_notes", { query: "中文" }, { root: "", signal });
+  assert.deepEqual(matches.map(item => item.filename), [path]);
+  await install("race");
+  assert.equal(await write({ operation: "replace", version: note.version }), "conflict");
+  await install();
+  const edited = await readObsidian(credential, path, signal);
+  assert.equal(edited.markdown, "edited");
+  assert.equal(await write({ operation: "append", version: edited.version }), "done");
+  assert.equal(await write({ operation: "replace", version: edited.version }), "conflict");
+  const appended = await readObsidian(credential, path, signal);
+  assert.equal(appended.markdown, "edited" + markdown);
+  await install("lost");
+  assert.equal(await write({ operation: "replace", version: appended.version }), "unknown");
+  await install();
+  assert.equal((await readObsidian(credential, path, signal)).markdown, markdown);
+});
+
+test("same paths in selected vaults stay distinct and search labels each result", async (t) => {
+  const install = await mockObsidianCli(t);
+  await install("many");
+  const signal = new AbortController().signal;
+  const choices = await connectObsidian(signal).catch(error => error.vaults);
+  const credential = await connectObsidian(signal, choices.map(v => v.id));
+  const path = "Example.md";
+  await assert.rejects(readObsidian(credential, path, signal), /VAULT/);
+  assert.equal(await writeObsidian(credential, { operation: "create", vault: "Other", path, markdown: "Example 2" }, signal), "done");
+  assert.equal((await readObsidian(credential, path, signal, "Demo")).markdown, "Example text");
+  assert.equal((await readObsidian(credential, path, signal, "Other")).markdown, "Example 2");
+  const hits = await obsidianProvider.read(connectApps.obsidian, credential, "search_obsidian_notes", { query: "Example" }, { root: "", signal });
+  assert.deepEqual(hits.map(hit => hit.vault), ["Demo", "Other"]);
 });

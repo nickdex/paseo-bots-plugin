@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { defaultMinutesLanguage, minutesLanguage } from "../shared/minutes-language.ts";
 import type { ConnectedApp, ConnectDefinition, ConnectLocale, feishuScopePolicyMessage } from "../shared/connect.ts";
-import { obsidianKey } from "../shared/obsidian.ts";
 
 const oauthCredential = z.object({
   kind: z.literal("oauth"), account: z.string(), clientId: z.string(),
@@ -13,7 +12,10 @@ const larkCredential = z.object({ kind: z.literal("lark"), account: z.string(), 
   identity: z.enum(["user", "bot"]).default("user") });
 const appleCredential = z.object({ kind: z.literal("apple-apps"), account: z.string() });
 const minutesCredential = z.object({ kind: z.literal("minutes"), account: z.string(), language: minutesLanguage.default(defaultMinutesLanguage) });
-const obsidianCredential = z.object({ kind: z.literal("obsidian"), account: z.string(), key: obsidianKey });
+const obsidianCredential = z.object({
+  kind: z.literal("obsidian"), account: z.string(),
+  vaults: z.array(z.object({ account: z.string().min(1), vaultId: z.string().min(1), basePath: z.string().min(1) })).min(1),
+});
 export const composioCredential = z.object({
   kind: z.literal("composio"), account: z.email(), userKey: z.string().min(1),
   orgId: z.string().min(1), projectId: z.string().min(1), userId: z.string().min(1),
@@ -43,15 +45,15 @@ export type ConnectProvider = {
 } & ({
   authorize(app: ConnectDefinition, context: AuthorizationContext): Promise<void>;
   readSession?: never;
-  connectKey?: never;
+  connectVault?: never;
 } | {
   authorize?: never;
-  connectKey?: never;
+  connectVault?: never;
   readSession(context: ProviderContext): Promise<z.infer<typeof larkCredential> | "install_required">;
 } | {
   authorize?: never;
   readSession?: never;
-  connectKey(key: string, signal: AbortSignal): Promise<z.infer<typeof obsidianCredential>>;
+  connectVault(signal: AbortSignal, selected?: string[], existing?: z.infer<typeof obsidianCredential>): Promise<z.infer<typeof obsidianCredential>>;
 });
 
 export class ConnectError extends Error {

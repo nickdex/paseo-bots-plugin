@@ -1,7 +1,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { minutesLanguage } from "./minutes-language.ts";
-import { obsidianConnectionIssue, obsidianKey } from "./obsidian.ts";
+import { obsidianConnectionIssue } from "./obsidian.ts";
 
 export const feishuScopePolicyMessage = "The requested scope is blocked by data security policy. Please check your data security settings. Access denied due to platform policy. If you have questions, contact customer support for help.";
 
@@ -55,7 +55,7 @@ export const connectState = z.discriminatedUnion("kind", [
   z.object({ kind: z.enum(["connect", "install_required", "platform_unsupported", "starting", ...errors]), saved: z.boolean().optional(),
     providerMessage: z.literal(feishuScopePolicyMessage).optional() }),
   waiting,
-  z.object({ kind: z.literal("connected"), account: z.string(), revision: z.uuid(),
+  z.object({ kind: z.literal("connected"), account: z.string(), revision: z.uuid(), vaults: z.array(z.string()).optional(),
     identity: z.enum(["user", "bot"]).optional(), minutesLanguage: minutesLanguage.optional(), manageUrl: z.url().optional(), providerMessage: z.literal(feishuScopePolicyMessage).optional() }),
 ]);
 export type ConnectState = z.infer<typeof connectState>;
@@ -74,13 +74,16 @@ export const connectRpc = defineRpc({
     z.object({ action: z.literal("composio-apps"), revision: z.uuid() }),
     z.object({ action: z.enum(["status", "cancel", "disconnect", "recheck"]), app: connectApp }),
     z.object({ action: z.literal("begin"), app: connectApp, locale: connectLocale }),
-    z.object({ action: z.literal("connect-obsidian"), key: obsidianKey, card: connectReference.optional() }),
+    z.strictObject({ action: z.literal("connect-obsidian"), vaults: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).optional(),
+      revision: z.uuid().optional(), card: connectReference.optional() }),
+    z.strictObject({ action: z.literal("disconnect-obsidian"), revision: z.uuid(), vault: z.string().min(1) }),
     z.object({ action: z.literal("continue"), card: connectReference, revision: z.uuid(), locale: connectLocale }),
   ]),
   output: z.object({
     states: z.partialRecord(connectApp, connectState).optional(), state: connectState.optional(),
     resumed: z.boolean().optional(), error: z.enum(["CONNECT_UNAVAILABLE", "CONNECT_BUSY", "CONNECT_PROXY_FAILED"]).optional(),
     apps: z.array(connectedApp).optional(),
+    vaults: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
     obsidianIssue: obsidianConnectionIssue.optional(),
   }),
 });

@@ -7,20 +7,18 @@ import type { z } from "zod";
 import { connectApps, connectSettingsApps, currentConnectApp, connectRpc, type connectCard, type ConnectApp, type ConnectLocale, type ConnectState } from "../shared/connect";
 import { composioIcons } from "../shared/composio-icons";
 import { connectIcons } from "../shared/connect-icons";
-import { obsidianKey, type ObsidianConnectionIssue } from "../shared/obsidian";
 import { defaultMinutesLanguage, type MinutesLanguage } from "../shared/minutes-language";
 import { MinutesLanguageFields } from "./minutes-language";
 import { useAssistantData } from "./data";
 import { MailManagement, useMail } from "./mail-settings";
 import { messages } from "./strings";
-import { ActionBar, Button, ConfirmDelete, ConnectionStatus, Field, FieldGroup, ReadField, ModalLoading, ModalText, SettingsCard, SettingsCardGrid, Status, Tooltip, UiMetrics, useUiMetrics, useFieldLayout, row, wrapRow, type Theme } from "./ui";
+import { ActionBar, Button, ConfirmDelete, ConnectionStatus, FieldGroup, ReadField, ModalLoading, ModalText, SettingsCard, SettingsCardGrid, Status, Tooltip, UiMetrics, useUiMetrics, useFieldLayout, row, wrapRow, type Theme } from "./ui";
 
 type Input = z.input<typeof connectRpc.input>;
 type Card = z.output<typeof connectCard>;
 type Translate = ReturnType<typeof useAssistantData>["t"];
 type IconId = keyof typeof connectIcons | "minutes";
 const installUrl = connectApps["feishu-docs"].installUrl;
-const obsidianInstall = "https://community.obsidian.md/plugins/obsidian-local-rest-api";
 
 export function ConnectIcon({ icon, size }: { icon: IconId; size: number }) {
   if (icon === "minutes" || icon === "composio") {
@@ -86,13 +84,13 @@ export function useConnect(hostId: string) {
     },
   });
   const [openError, setOpenError] = useState(false);
-  async function addObsidian(input: Omit<Extract<Input, { action: "connect-obsidian" }>, "action">) {
-    const result = await run({ action: "connect-obsidian", ...input });
+  async function updateObsidian(input: Extract<Input, { action: "connect-obsidian" | "disconnect-obsidian" }>) {
+    const result = await run(input);
     if (result.state) {
       queryClient.setQueryData<typeof query.data>(key, (old) => ({ ...old, obsidian: result.state }));
       void queryClient.invalidateQueries({ queryKey: key });
     }
-    return result.obsidianIssue;
+    return result;
   }
   function link(url: string) {
     setOpenError(false);
@@ -101,52 +99,103 @@ export function useConnect(hostId: string) {
     else void Linking.openURL(url).catch(() => setOpenError(true));
   }
   return { t, query, run, language, act: mutation.mutate, busy: mutation.isPending, action: mutation.variables,
-    resumed: mutation.data?.resumed, error: mutation.error?.message, failed: openError || mutation.isError, link, addObsidian };
+    resumed: mutation.data?.resumed, error: mutation.error?.message, failed: openError || mutation.isError, link, updateObsidian };
 }
 type ConnectUI = ReturnType<typeof useConnect>;
 const obsidianErrors = {
-  offline: "connectObsidianOffline", version: "connectObsidianVersion", key: "connectObsidianInvalidKey",
-  proxy: "connectObsidianProxy", failed: "connectUnavailable",
+  missing: "connectObsidianMissing", disabled: "connectObsidianDisabled", timeout: "connectObsidianTimeout",
+  changed: "connectObsidianChanged", failed: "connectObsidianFailed",
 } as const;
 
-function ObsidianKeyForm({ theme, ui, card, close }: {
-  theme: Theme; ui: ConnectUI; card?: Pick<Card, "app" | "id"> & { agentId: string }; close?(): void;
+function ObsidianConnect({ theme, ui, card, connected }: {
+  theme: Theme; ui: ConnectUI; card?: Pick<Card, "app" | "id"> & { agentId: string };
+  connected?: Extract<ConnectState, { kind: "connected" }>;
+}) {
+  const revision = connected?.revision;
+  const { t } = ui;
+  const { target } = useUiMetrics();
+  const [selected, setSelected] = useState<string[]>([]);
+  const { mutate, data, isPending, isError, reset } = useMutation({
+    mutationFn: (vaults?: string[]) => ui.updateObsidian({ action: "connect-obsidian", card, vaults, revision }), retry: false,
+  });
+  const issue = isError ? "failed" : data?.obsidianIssue;
+  const choices = data?.vaults;
+  const actions = choices
+    ? <Button theme={theme} quiet compact label={t("cancel")} onPress={reset} />
+    : <Button theme={theme} primary={!revision} quiet={!!revision} icon={revision ? "Plus" : undefined}
+        compact={!card} busy={isPending} label={t(issue ? "retry" : revision ? "connectObsidianAdd" : "connectAction")}
+        onPress={() => { setSelected([]); mutate(undefined); }} />;
+  const detail = choices ? t(choices.length ? "connectObsidianChoose" : "connectObsidianAll") : issue ? t(obsidianErrors[issue]) : undefined;
+  const extra = choices?.length ? <View style={{ gap: 8 }}>
+    <ScrollView nestedScrollEnabled style={{ maxHeight: target * 6 }}>
+      {choices.map(({ name, id }) => {
+        const checked = selected.includes(id);
+        return <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={name} accessibilityState={{ checked }}
+          style={({ pressed }) => ({ ...row, gap: 10, minHeight: target, paddingHorizontal: 6, borderRadius: 6,
+            backgroundColor: pressed ? theme.colors.surface2 : "transparent" })}
+          onPress={() => setSelected(old => old.includes(id) ? old.filter(v => v !== id) : [...old, id])}>
+          <Icon name={checked ? "SquareCheck" : "Square"} size={17} color={checked ? theme.colors.accent : theme.colors.foregroundMuted} />
+          <View style={{ flex: 1 }}><ModalText theme={theme} wrap>{name}</ModalText></View>
+        </Pressable>;
+      })}
+    </ScrollView>
+    <ActionBar><Button theme={theme} primary disabled={!selected.length}
+      label={t("connectObsidianSelected", { count: selected.length })} onPress={() => mutate(selected)} /></ActionBar>
+  </View> : issue === "missing" || issue === "failed" ? <View style={wrapRow}>
+    <Button theme={theme} quiet compact icon="ExternalLink"
+      label={t(issue === "missing" ? "connectObsidianDownload" : "connectObsidianHelp")}
+      onPress={() => ui.link(issue === "missing" ? "https://obsidian.md/download" : "https://obsidian.md/help/cli")} />
+  </View> : null;
+  if (connected) return <View style={{ gap: 8 }}>
+    <View style={{ ...row, justifyContent: "space-between" }}>
+      <ConnectionStatus theme={theme} color={theme.colors.statusSuccess}>
+        {t("connectObsidianCount", { count: connected.vaults?.length ?? 0 })}
+      </ConnectionStatus>
+      {actions}
+    </View>
+    {detail && <ModalText theme={theme} muted wrap>{detail}</ModalText>}
+    {extra}
+  </View>;
+  if (card) return <ConnectionNotice theme={theme} testID="connect-chat-card" icon="obsidian"
+    title={t("connectNamed", { app: "Obsidian" })} actions={actions}>
+    {detail && <ModalText theme={theme} wrap>{detail}</ModalText>}
+    {extra}
+  </ConnectionNotice>;
+  return <ApplicationCard theme={theme} name="Obsidian" icon="obsidian" detail={detail ?? t("connectObsidianDescription")}
+    controls={actions} extra={extra} />;
+}
+
+function ObsidianDetails({ theme, ui, state, close }: {
+  theme: Theme; ui: ConnectUI; state: Extract<ConnectState, { kind: "connected" }>; close(): void;
 }) {
   const { t } = ui;
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState<ObsidianConnectionIssue>();
-  const valid = obsidianKey.safeParse(key);
-  async function submit() {
-    if (!valid.success || busy) return;
-    setBusy(true);
-    setIssue(undefined);
-    try {
-      const problem = await ui.addObsidian({ key: valid.data, card });
-      if (problem) setIssue(problem);
-      else { setKey(""); close?.(); }
-    } catch {
-      setIssue("failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <View testID="connect-obsidian-key" style={{ gap: 12 }}>
-    <ModalText theme={theme} muted wrap>{t("connectObsidianSetup")}</ModalText>
-    <View style={{ alignSelf: "flex-start" }}><Button theme={theme} quiet icon="ExternalLink" label={t("connectObsidianPlugin")}
-      onPress={() => ui.link(obsidianInstall)} /></View>
-    <Field theme={theme} secure code label="API Key" placeholder={t("connectObsidianKeyHint")} value={key} onChangeText={setKey}
-      editable={!busy} maxLength={512} />
-    {!!issue && <Status theme={theme} text={t(obsidianErrors[issue])} />}
-    <ActionBar>
-      {close && <Button theme={theme} quiet disabled={busy} label={t("cancel")} onPress={close} />}
-      <Button theme={theme} primary busy={busy} disabled={!valid.success} label={t("connectAction")} onPress={() => void submit()} />
-    </ActionBar>
+  const [remove, setRemove] = useState<string>();
+  const vaults = state.vaults ?? [];
+  const disconnect = useMutation({
+    mutationFn: (vault: string) => ui.updateObsidian({ action: "disconnect-obsidian", revision: state.revision, vault }),
+    onSuccess: result => { if (result.state?.kind === "connect") close(); },
+    retry: false,
+  });
+  if (remove) return <ConfirmDelete theme={theme}
+    data={{ t, error: disconnect.isError ? t("connectUnavailable") : "", pending: disconnect.isPending }}
+    title={t("connectDisconnectTitle", { app: remove })} description={t("connectObsidianImpact")}
+    confirmLabel={t("connectDisconnect")} onCancel={() => setRemove(undefined)} onDelete={() => disconnect.mutate(remove)} />;
+  return <View testID="obsidian-details" style={{ gap: 12 }}>
+    <ObsidianConnect theme={theme} ui={ui} connected={state} />
+    <FieldGroup theme={theme}>
+      {vaults.map(name => <View key={name} style={{ ...row, gap: 10 }}>
+        <Icon name="BookOpen" size={16} color={theme.colors.foregroundMuted} />
+        <View style={{ flex: 1 }}><ModalText theme={theme} strong wrap>{name}</ModalText></View>
+        <Button theme={theme} quiet compact label={t("connectDisconnect")} accessibleLabel={t("connectObsidianRemove", { name })}
+          onPress={() => setRemove(name)} />
+      </View>)}
+    </FieldGroup>
+    <ModalText theme={theme} muted wrap>{t("connectObsidianScope")}</ModalText>
   </View>;
 }
 
-function ApplicationCard({ theme, name, detail, icon, status, controls, singleLine }: {
-  theme: Theme; name: string; detail: string; icon: IconId; status?: ReactNode; controls?: ReactNode; singleLine?: boolean;
+function ApplicationCard({ theme, name, detail, icon, status, controls, extra, singleLine }: {
+  theme: Theme; name: string; detail: string; icon: IconId; status?: ReactNode; controls?: ReactNode; extra?: ReactNode; singleLine?: boolean;
 }) {
   return <SettingsCard theme={theme} testID={"connect-app-" + icon}>
     <View style={singleLine ? row : wrapRow}>
@@ -164,18 +213,19 @@ function ApplicationCard({ theme, name, detail, icon, status, controls, singleLi
       {controls && <View style={{ ...wrapRow, maxWidth: "100%", justifyContent: "flex-end", marginLeft: "auto" }}>{controls}</View>}
     </View>
     {!singleLine && <ModalText theme={theme} muted wrap compact>{detail}</ModalText>}
+    {extra}
   </SettingsCard>;
 }
 
 type Presentation = { title: string; detail?: string; secondary?: string; status?: string; controls?: ReactNode };
-function present(theme: Theme, ui: ConnectUI, app: ConnectApp, state: ConnectState, card?: Card & { agentId: string }, editObsidian?: () => void): Presentation {
+function present(theme: Theme, ui: ConnectUI, app: ConnectApp, state: ConnectState, card?: Card & { agentId: string }): Presentation {
   const { t, language, act, link, busy } = ui;
   const name = appName(app, t);
   const labels = { app: name };
   function button(label: string, onPress: () => void, quiet = false, icon?: string) {
     return <Button theme={theme} label={label} primary={!quiet} quiet={quiet} compact={!card} disabled={busy} onPress={onPress} icon={icon} />;
   }
-  const begin = editObsidian ?? (() => act({ action: "begin", app, locale: language }));
+  const begin = () => act({ action: "begin", app, locale: language });
   const recheck = () => act({ action: "recheck", app });
   const cancel = button(t("cancel"), () => act({ action: "cancel", app }), true);
   switch (state.kind) {
@@ -199,7 +249,7 @@ function present(theme: Theme, ui: ConnectUI, app: ConnectApp, state: ConnectSta
           secondary: t("connectProviderMessage", { message: state.providerMessage }) }) };
       return { title: t("connectConnectedTitle", labels),
         detail: t(ui.resumed ? "connectResumed" : "connectReadyHint", labels),
-        secondary: state.account, controls: !ui.resumed && button(t(app === "obsidian" ? "connectRequestContinue" : "connectContinue"),
+        secondary: state.vaults?.join(language === "zh" ? "、" : ", ") ?? state.account, controls: !ui.resumed && button(t(app === "obsidian" ? "connectRequestContinue" : "connectContinue"),
           () => act({ action: "continue", card, revision: state.revision, locale: language })) };
     }
     case "reauthorize": return app === "feishu-docs" ? {
@@ -331,7 +381,6 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
   const mail = useMail({ data, id: "", hostId }, true, true);
   const [mailView, setMailView] = useState<"accounts" | "new" | null>(mailInitially ? "accounts" : null);
   const [activeApp, setActiveApp] = useState<ConnectApp>();
-  const [obsidianEditing, setObsidianEditing] = useState(false);
   const [disconnecting, setDisconnecting] = useState<ConnectState>();
   const { inset } = useUiMetrics();
   const count = mail.connections.filter(({ status }) => status === "ready").length;
@@ -340,13 +389,12 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
   const disconnect = state && (connected || state.saved) && <Button theme={theme} danger quiet label={t("connectDisconnect")}
             disabled={ui.busy} onPress={() => setDisconnecting(state)} />;
   const manageUrl = connected ? state.manageUrl : undefined;
-  const panel = activeApp && state && present(theme, ui, activeApp, state, undefined, activeApp === "obsidian" ? () => setObsidianEditing(true) : undefined);
+  const panel = activeApp && state && present(theme, ui, activeApp, state);
   const startingApp = ui.busy && ui.action?.action === "begin" ? ui.action.app : undefined;
   const preparing = state?.kind === "starting" || (state?.kind === "connect" && startingApp === activeApp);
   function closeApp() {
     setActiveApp(undefined);
     setDisconnecting(undefined);
-    setObsidianEditing(false);
   }
   function dismissApp() {
     if (activeApp === "composio" && (state?.kind === "waiting" || state?.kind === "starting" || preparing)) {
@@ -355,8 +403,7 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
   }
   function openApp(app: ConnectApp, current: ConnectState) {
     setActiveApp(app);
-    setObsidianEditing(app === "obsidian" && current.kind === "connect");
-    if (app !== "obsidian" && current.kind === "connect") ui.act({ action: "begin", app, locale: ui.language });
+    if (current.kind === "connect") ui.act({ action: "begin", app, locale: ui.language });
   }
   if (mailView === "accounts") return <MailManagement theme={theme} data={data} id="" hostId={hostId}
     onCatalogBack={() => setMailView(null)} />;
@@ -372,6 +419,13 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
         const item: ConnectState | undefined = startingApp === app ? { kind: "starting" } : query.data?.[app];
         if (!item) return null;
         const name = appName(app, t);
+        if (app === "obsidian") {
+          if (item.kind !== "connected") return <ObsidianConnect key={app} theme={theme} ui={ui} />;
+          return <ApplicationCard key={app} theme={theme} name={name} icon="obsidian" detail={item.vaults?.join(ui.language === "zh" ? "、" : ", ") ?? item.account}
+            status={<ConnectionStatus theme={theme} color={theme.colors.statusSuccess}>{t("connectObsidianCount", { count: item.vaults?.length ?? 0 })}</ConnectionStatus>}
+            controls={<Button theme={theme} compact outline label={t("connectDetails")}
+              onPress={() => setActiveApp(app)} />} />;
+        }
         const { status } = present(theme, ui, app, item);
         const working = item.kind === "starting" || item.kind === "waiting";
         const color = item.kind === "connected" ? theme.colors.statusSuccess : working ? theme.colors.accent : theme.colors.statusWarning;
@@ -391,17 +445,19 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
     {mailView === "new" && <MailManagement theme={theme} data={data} id="" hostId={hostId}
       onCatalogBack={() => setMailView(null)} onInitialConnectClose={() => setMailView(null)} startConnecting />}
     {activeApp && state && panel && <Modal open
-      title={obsidianEditing ? t("connectNamed", { app: appName(activeApp, t) }) : disconnecting === state && activeApp === "composio" ? t("connectDisconnectTitle", { app: "Composio" }) :
+      title={disconnecting === state && activeApp === "composio" ? t("connectDisconnectTitle", { app: "Composio" }) :
         connected ? activeApp === "minutes" ? t("minutesDefaults") : t("connectAppDetails", { app: appName(activeApp, t) }) : panel.title}
       icon={<ConnectIcon icon={connectApps[activeApp].icon} size={28} />}
       onOpenChange={(open) => { if (!open) dismissApp(); }}>
       <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 16, gap: 8 }}>
-        {disconnecting === state ? <ConfirmDelete theme={theme} hideTitle={activeApp === "composio"}
+        {activeApp === "obsidian" && state.kind === "connected"
+          ? <ObsidianDetails key={state.revision} theme={theme} ui={ui} state={state} close={closeApp} />
+          : disconnecting === state ? <ConfirmDelete theme={theme} hideTitle={activeApp === "composio"}
           data={{ t, error: ui.failed ? t("connectUnavailable") : "", pending: ui.busy }}
           title={t("connectDisconnectTitle", { app: appName(activeApp, t) })} description={t(activeApp === "composio" ? "connectComposioDisconnect" : "connectDisconnectImpact")}
           confirmLabel={t("connectDisconnect")} onCancel={() => setDisconnecting(undefined)}
           onDelete={() => ui.act({ action: "disconnect", app: activeApp }, { onSuccess: closeApp })} />
-          : obsidianEditing ? <ObsidianKeyForm theme={theme} ui={ui} close={closeApp} /> : <>
+          : <>
           {state.kind === "connected" && (activeApp === "composio" ? <View style={{ gap: 16 }}>
             <View testID="connect-composio-summary" style={{ gap: 12 }}>
               {[
@@ -435,8 +491,6 @@ export function ConnectSettings({ theme, hostId, mailInitially }: { theme: Theme
           {connected && activeApp === "minutes" ? <MinutesLanguageForm key={state.revision} theme={theme} ui={ui}
             saved={state.minutesLanguage ?? defaultMinutesLanguage} disconnect={disconnect} /> :
           <ActionBar leading={disconnect}>
-            {connected && activeApp === "obsidian" && <Button theme={theme} primary disabled={ui.busy} label={t("connectObsidianChangeKey")}
-              onPress={() => setObsidianEditing(true)} />}
             {panel.controls}
             {activeApp === "composio" && manageUrl && <Button theme={theme} outline
               icon="ExternalLink" label={t("connectComposioManage")} onPress={() => ui.link(manageUrl)} />}
@@ -517,8 +571,9 @@ function ConnectCardContent({ theme, host, item, agentId }: PluginTimelineItemPr
   const ui = useConnect(host.id);
   const { t, query } = ui;
   const state = query.data?.[data.app];
-  const obsidianForm = data.app === "obsidian" && state && state.kind !== "connected" && !ui.resumed;
+  const needsVault = data.app === "obsidian" && state && state.kind !== "connected" && !ui.resumed;
   const [permissionChecked, setPermissionChecked] = useState(false);
+  if (needsVault) return <ObsidianConnect theme={theme} ui={ui} card={{ id: data.id, app: data.app, agentId }} />;
   const needsCheck = data.permission && state?.kind === "connected" && !permissionChecked;
   const panel = needsCheck ? {
     title: t("connectPermission", { app: appName(data.app, t) }),
@@ -532,17 +587,17 @@ function ConnectCardContent({ theme, host, item, agentId }: PluginTimelineItemPr
   const actions = (panel?.controls || query.isError || manageUrl) && <>
     {manageUrl && <Button theme={theme} quiet icon="ExternalLink" label={t("connectComposioManage")} onPress={() => ui.link(manageUrl)} />}
     {query.isError && <Button theme={theme} quiet label={t("retry")} onPress={() => void query.refetch()} />}
-    {!obsidianForm && panel?.controls}
+    {panel?.controls}
   </>;
   return <ConnectionNotice theme={theme} testID="connect-chat-card" icon={connectApps[data.app].icon}
-    title={obsidianForm ? t("connectNamed", { app: "Obsidian" }) : panel?.title ?? appName(data.app, t)} actions={actions}>
+    title={panel?.title ?? appName(data.app, t)} actions={actions}>
     {query.isPending && <ModalLoading theme={theme} label={t("loading")} />}
-    {obsidianForm ? <ObsidianKeyForm theme={theme} ui={ui} card={{ id: data.id, app: data.app, agentId }} /> : <>
+    <>
       {panel?.detail && <ModalText theme={theme} wrap>{panel.detail}</ModalText>}
       {!!panel?.secondary && <ModalText theme={theme} size="caption" muted wrap>{panel.secondary}</ModalText>}
       {data.app === "composio" && (state?.kind === "connect" || state?.kind === "waiting" || state?.kind === "reauthorize") &&
         <ModalText theme={theme} size="caption" muted wrap>{t("connectComposioPrivacy")}</ModalText>}
-    </>}
+    </>
     {state?.kind === "starting" && <ModalText theme={theme} size="caption" muted>{t("loading")}</ModalText>}
     {(ui.failed || query.isError) && <Status theme={theme} text={t(ui.error === "CONNECT_BUSY" ? "connectBusy" : "connectUnavailable")} />}
   </ConnectionNotice>;

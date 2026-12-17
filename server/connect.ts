@@ -24,13 +24,17 @@ export function createConnect(root: string, lifetime: AbortSignal, providers: Re
     return { app, provider: providers[app.provider], file: join(directory, id + ".json") };
   }
   async function saved(file: string) {
-    return connection.nullable().parse(await readJson(file, null));
+    const value = await readJson<unknown>(file, null);
+    if (file === join(directory, "obsidian.json") &&
+        z.object({ credential: z.object({ kind: z.literal("obsidian"), key: z.string() }) }).safeParse(value).success) return null;
+    return connection.nullable().parse(value);
   }
   function publicState(id: ConnectApp, record: Connection): ConnectState {
     const { account } = record.credential;
     const providerMessage = readPolicyMessages.get(id);
     return { kind: "connected", revision: record.revision, account,
       ...(record.credential.kind === "composio" && { manageUrl: composioManageUrl(record.credential.dashboardSpace) }),
+      ...(record.credential.kind === "obsidian" && { vaults: record.credential.vaults.map(v => v.account) }),
       ...(record.credential.kind === "minutes" && { minutesLanguage: record.credential.language }),
       ...(record.credential.kind === "lark" && { identity: record.credential.identity }),
       ...(providerMessage && { providerMessage }) };
@@ -119,7 +123,7 @@ export function createConnect(root: string, lifetime: AbortSignal, providers: Re
   function begin(id: ConnectApp, locale: ConnectLocale) {
     return queue(id)(async () => {
       const { app, provider, file } = resolve(id);
-      if (attempts.has(id) || provider.connectKey) return state(id);
+      if (attempts.has(id) || provider.connectVault) return state(id);
       if (provider.readSession) return attachSession(id, provider.readSession);
       const context = { root: directory, signal: lifetime };
       if (!await checkPrerequisites(id, context)) return state(id);
@@ -158,18 +162,25 @@ export function createConnect(root: string, lifetime: AbortSignal, providers: Re
       return { ...attempt.state, saved: current.saved };
     });
   }
-  function configureObsidian(key: string, fromChat: boolean) {
+  function configureObsidian(input: { vaults?: string[]; revision?: string; remove?: string }) {
     const id = "obsidian";
     return queue(id)(async () => {
       const { provider, file } = resolve(id);
       const previous = await saved(file);
-      if (fromChat && (await state(id)).kind === "connected") return state(id);
-      if (!provider.connectKey) throw new Error("CONNECT_UNAVAILABLE");
-      const credential = await provider.connectKey(key, lifetime);
-      if (previous?.credential.kind !== "obsidian" || previous.credential.key !== credential.key) {
-        await writeJson(file, { revision: randomUUID(), credential }, { flush: true, signal: lifetime });
-        invalidateLease(id);
+      const existing = previous?.credential.kind === "obsidian" ? previous.credential : undefined;
+      if (!input.revision && (await state(id)).kind === "connected") return state(id);
+      if (input.revision && (!existing || previous?.revision !== input.revision)) throw new Error("CONNECT_UNAVAILABLE");
+      if (!provider.connectVault) throw new Error("CONNECT_UNAVAILABLE");
+      let credential;
+      if (input.remove && existing) {
+        const vaults = existing.vaults.filter(v => v.account !== input.remove);
+        if (vaults.length === existing.vaults.length) throw new Error("CONNECT_UNAVAILABLE");
+        credential = vaults.length ? { ...existing, account: vaults.map(v => v.account).join(", "), vaults } : null;
+      } else {
+        credential = await provider.connectVault(lifetime, input.vaults, input.revision ? existing : undefined);
       }
+      await writeJson(file, credential && { revision: randomUUID(), credential }, { flush: true, signal: lifetime });
+      invalidateLease(id);
       feedback.delete(id);
       return state(id);
     });

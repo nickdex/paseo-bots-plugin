@@ -1,7 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const obsidianKey = z.string().trim().min(1).max(512).regex(/^[\x21-\x7e]+$/);
 export const obsidianNotePath = z.string().max(1024).refine(
   (path) => /\.md$/i.test(path) && !/[\\\x00-\x1f\x7f:*?"<>|]/.test(path) &&
     path.split("/").every((part) => part.trim() === part && !!part && !part.startsWith(".") && !part.endsWith(".")),
@@ -9,7 +8,7 @@ export const obsidianNotePath = z.string().max(1024).refine(
 );
 
 export const obsidianNoteVersion = z.string().regex(/^(?:[A-Za-z0-9:_-]{1,256}|"[A-Za-z0-9:_-]{1,256}")$/);
-const proposedNote = { path: obsidianNotePath, markdown: z.string().max(24_000).refine((value) => !value.includes("\0")) };
+const proposedNote = { vault: z.string().min(1).optional(), path: obsidianNotePath, markdown: z.string().max(24_000).refine((value) => !value.includes("\0")) };
 export const obsidianWrite = z.discriminatedUnion("operation", [
   z.strictObject({ ...proposedNote, operation: z.literal("create") }),
   z.strictObject({ ...proposedNote, operation: z.enum(["append", "replace"]), version: obsidianNoteVersion }),
@@ -27,5 +26,5 @@ export const obsidianReviewRpc = defineRpc({
   output: z.object({ state: obsidianReviewState.optional() }),
 });
 
-export const obsidianConnectionIssue = z.enum(["offline", "key", "version", "proxy", "failed"]);
+export const obsidianConnectionIssue = z.enum(["missing", "disabled", "timeout", "changed", "failed"]);
 export type ObsidianConnectionIssue = z.infer<typeof obsidianConnectionIssue>;

@@ -40,6 +40,7 @@ function ObsidianReviewContent({ theme, host, item: { data: { id, change } }, ag
   const state = query.data?.state;
   return <ConnectionNotice theme={theme} icon="obsidian" title={t("obsidianReviewTitle")} testID="obsidian-write-review">
     <View style={{ gap: 8 }}>
+      {change.vault && <ModalText theme={theme} muted wrap>{t("obsidianTarget", { name: change.vault })}</ModalText>}
       <ModalText theme={theme} strong wrap>{change.path}</ModalText>
       <ModalText theme={theme} muted wrap>{t(operations[change.operation])}</ModalText>
       {state === "pending" && <View style={{ padding: 12, borderRadius: 8, backgroundColor: theme.colors.surface2 }}>

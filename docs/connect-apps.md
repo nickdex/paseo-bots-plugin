@@ -41,7 +41,7 @@ The host store isolates connection records by app. Disconnect invalidates the au
 
 | App | Requirement | Authorization |
 | --- | --- | --- |
-| Obsidian | Desktop Obsidian 1.15.1+ and Local REST API 5.6.0+ on the Paseo daemon host. Enable HTTP on the default loopback address and port. | Enter the API key in the connection card or settings. Confirm each note write in the original Bot chat. |
+| Obsidian | Desktop Obsidian with the official CLI enabled on the daemon host. | Reconnect existing vaults. Confirm each write in the original Bot chat. |
 | Composio | A browser and access to Composio on the Paseo host | The CLI browser approval binds a user credential to the host. A consumer project scopes the shared Tool Router MCP. Manage individual apps, including Notion, in the Composio dashboard. |
 | Feishu Docs | Install official `lark-cli` 1.0.101 or a compatible 1.x release on the host PATH. An absolute `PASEO_CONNECT_LARK_CLI` may point to the installed binary. | Configure the CLI on the Paseo daemon host. The plugin checks `lark-cli auth status --json` and uses its active user or app identity. Feishu evaluates permissions for each command. |
 | Apple apps | Paseo daemon on macOS with Node.js 20 or later. The plugin includes `mcp-icloud` 2.1.4. | Select **Connect** to check the local MCP server. macOS manages Automation access per app. |
@@ -51,12 +51,14 @@ Run browser OAuth from the desktop on the same machine as the Paseo daemon. The 
 
 ### Connect Obsidian
 
-1. Open the desired vault on the machine running the Paseo daemon. Install [Local REST API](https://community.obsidian.md/plugins/obsidian-local-rest-api), enable its HTTP server bound to loopback on port 27123, and copy the API key. Keep Obsidian open while using the connector.
-2. Include `127.0.0.1` in the daemon's applicable proxy exclusion environment if it uses a proxy. The connector declines requests that would send the key through a proxy.
-3. In a foreground Bot chat or in **Connect apps → Obsidian**, enter the key in the form. The key is saved on the host and can be changed or removed from settings.
-4. In a demo vault, ask for a search and a read, then ask the Bot to create a Markdown note and confirm it from the card. Confirm an append and a replacement, and cancel a separate draft. Verify a stale version fails once the note has changed and a create fails if the path already exists. Disconnect or change the key and verify an older review cannot write. Do not rerun a write whose response was lost before checking the note.
+1. Install a compatible [Obsidian desktop build](https://obsidian.md/help/cli). Enable **Settings → General → Command line interface**. Follow the registration prompt if required. Run `obsidian help` as the daemon user. The connector looks for the executable in the daemon's trusted PATH and also checks the bundled macOS CLI. A first command can launch Obsidian and bring its window forward.
+2. Verify that `obsidian vaults verbose` lists the intended vaults. Give each vault a unique name. The connector checks the vault name, base path and ID on every operation. Use an isolated desktop profile with a demo vault for testing.
+3. Select **Connect** in the chat card or **Connect apps**. A single vault connects directly. With multiple vaults, check the ones to share with your Bots and choose **Connect selected**. The CLI uses the desktop user’s permissions. No API key is required. Reconnect to replace an old connection. Open **Details** to see the connected vaults, add more or disconnect one. Changing the vault list invalidates outstanding reviews.
+4. In both foreground and background chats, search for a phrase across two vaults with the same Markdown path. Check the vault name in each result. Read one exact path using the vault name. Review the proposed vault, path and content before confirming a create, append or replacement. Cancel a separate draft. Edit a note between staging and confirmation and verify a conflict. Read again and review a new draft. Verify duplicate creates fail and disconnecting or reconnecting invalidates pending reviews.
 
-The adapter uses the plugin's REST interface for status and search, and the built-in MCP tools for exact-path note reads and [conditional writes](https://github.com/coddingtonbear/obsidian-local-rest-api#conditional-writes). Preconditions protect API writes and edits detected before the check. The Obsidian editor and sync clients do not share the API's write lock.
+The adapter calls the official CLI's `eval` command with a fixed program and encoded JSON data. The Bot cannot supply executable code. Local processes with permission to inspect command arguments can see the encoded data. Search checks Markdown text for a case-insensitive substring and returns up to 20 notes per vault. A large vault can exceed the CLI timeout.
+
+Updates check the SHA-256 version and compare the exact text inside `Vault.process`. Creation checks for an existing path and calls `Vault.create`. External editors and sync clients can still race the final write, including between the existence check and creation. After a timeout or lost response, inspect the note before proposing another write. A running desktop operation can finish after the CLI exits.
 
 ### Connect Feishu Docs from a terminal
 

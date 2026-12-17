@@ -1265,3 +1265,40 @@ test("specific errors take precedence over schedule and missing-resource fallbac
     ["SCHEDULE_HOST_OFFLINE", "taskUnavailable"], ["BOT_NOT_FOUND", "stale"], ["constructor", "failed"], ["", "failed"],
   ]) assert.equal(assistantErrorKey(code), expected);
 });
+
+test("custom profile shows the host library, chosen artwork and individual color controls", (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {} });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  });
+  const { AssistantSettings } = loadModule(resolve(import.meta.dirname, "../client/settings"));
+  const client = new QueryClient();
+  const source = "19f7fbee-c17f-4055-b82b-760836ff9f90";
+  const avatar = { name: "bunny.json", revision: source, source, tint: "#FBA414" };
+  client.setQueryData(["avatar-source", "host", source, avatar.tint], {
+    source, revision: source + "-FBA414", pack: { layers: { face: "orange-bunny" } },
+  });
+  client.setQueryData(["assistants", fixture.id, "details", "host"], { bot: { ...fixture, avatar } });
+  client.setQueryData(["avatar-library", "host"], [{ id: source, name: avatar.name, thumbnail: "bunny" },
+    { id: "cat", name: "cat.json", thumbnail: "cat" }]);
+  const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(AssistantSettings, {
+    theme, id: fixture.id, hostId: "host", currentHostId: "host", currentHostLabel: "Host",
+    hosts: hostSummaries, live: false, onClose() {},
+  })));
+  const selected = markup.match(/aria-label="bunny.json" aria-selected="true"[^>]*>(.*?)<\/button>/)?.[1];
+  assert.match(selected, /width:32px;height:32px/);
+  assert.match(selected, /src="orange-bunny"/);
+  assert.equal((markup.match(/src="orange-bunny"/g) ?? []).length, 1);
+  assert.match(markup, /aria-label="cat.json" aria-selected="false"/);
+  assert.match(markup, /aria-label="cat.json".*aria-label="avatarChoose"/);
+  assert.doesNotMatch(markup.replace(/<[^>]+>/g, ""), /bunny\.json|avatarChoose/);
+  const uploadStyle = pressStyles.get("avatarChoose").at(-1);
+  assert.equal(uploadStyle.minHeight, pressStyles.get("cat.json").height);
+  assert.equal(uploadStyle.minWidth, pressStyles.get("cat.json").width);
+  assert.match(markup, /aria-label="lightTangerine" aria-selected="true"/);
+  assert.match(markup, /avatarOriginal/);
+  assert.match(markup, /aria-label="customColor"/);
+  client.clear();
+});

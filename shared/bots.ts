@@ -1,4 +1,4 @@
-import { avatarChange, avatarRef } from "./avatar.ts";
+import { avatarChange, avatarFile, avatarRef, avatarTint, libraryAvatar } from "./avatar.ts";
 import { agentProfileRef } from "./agent-selection.ts";
 import { HOST_MAIL_SCOPE, mailChange, mailDraftChange, mailDraftResponse, mailResponse, mailStatus } from "./mail.ts";
 import { mcpSettingsChange, mcpSettingsEntry, mcpReview, mcpStatus } from "./private-mcp.ts";
@@ -273,6 +273,8 @@ export const assistantRpc = defineRpc({
   input: z.discriminatedUnion("op", [
     z.object({ op: z.literal("agent-options"), id: botId.optional(), hostId: id.optional(), config: manualBotAgent.optional(), modeProvider: id.optional() }),
     z.object({ op: z.literal("list"), local: z.boolean().optional(), knownHostIds: z.array(id).optional() }),
+    z.object({ op: z.literal("avatar-library"), hostId: id.optional(), file: avatarFile.optional() }),
+    z.object({ op: z.literal("avatar-source"), hostId: id.optional(), source: z.uuid(), tint: avatarTint.optional() }),
     z.object({ op: z.literal("avatar"), id: botId, hostId: id.optional(), revision: z.uuid() }),
     z.object({ op: z.literal("create"), avatar: avatarChange.optional(), profile, hostId: id.optional() }),
     z.object({ op: z.literal("update"), id: botId, avatar: avatarChange.optional(), profile: profile.partial({ name: true }), hostId: id.optional() }),
@@ -295,6 +297,7 @@ export const assistantRpc = defineRpc({
       z.object({ action: z.literal("event_connection"), id: z.uuid() })]), hostId: id.optional() }),
   ]),
   output: z.object({
+    avatars: z.array(libraryAvatar).optional(),
     avatarJson: z.string().optional(), agentOptions: agentOptions.optional(), bots: z.array(bot).optional(), bot: bot.optional(), agent: agentRef.optional(), memories: z.array(memory).optional(),
     waitingAgentIds: z.array(id).optional(),
     memoryEnabled: z.boolean().optional(),

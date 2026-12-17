@@ -174,7 +174,9 @@ export function WebPortrait({ bot: { portrait, color }, eyeColor, size, activity
     }
   }, [ready, hovered, activity, reduceMotion]);
   return <div aria-hidden style={{ position: "relative", width: size, height: size, pointerEvents: "none" }}>
-    {!ready && fallback}
+    {!ready && (onPreview && pack ? staticLayers(pack.layers).map((src, index) =>
+      <img key={index} src={src} alt="" style={{ position: "absolute", inset: 0, width: size, height: size, objectFit: "contain" }} />
+    ) : fallback)}
     <div ref={slot} style={{ position: "absolute", inset: 0, visibility: ready ? "visible" : "hidden" }} />
   </div>;
 }

@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStore } from "../server/store.ts";
-import { parseAvatar } from "../shared/avatar.ts";
+import { avatarDimensions, parseAvatar } from "../shared/avatar.ts";
 
 const face = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const range = [-10, 10];
@@ -28,7 +28,7 @@ test("avatar accepts layered and single-face packs and rejects unsafe input", ()
   assert.throws(() => parseAvatar(" ".repeat(2097153)));
 });
 
-test("avatar lifecycle isolates Bot files, checks revisions, preserves profile on failure and cleans up", async (t) => {
+test("avatar lifecycle isolates Bot files, checks revisions, preserves profile on failure and retains originals", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "bots-avatar-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = createStore(root);
@@ -43,12 +43,12 @@ test("avatar lifecycle isolates Bot files, checks revisions, preserves profile o
   await store.restore(bot.id);
   const next = await store.update(bot.id, {}, { expected, file: { ...file, name: "new.json" } });
   await assert.rejects(store.update(bot.id, {}, { expected, file: null }), /AVATAR_CONFLICT/);
-  assert.deepEqual(await readdir(join(root, "avatars")), [next.avatar.revision + ".json"]);
+  assert.equal(await store.avatarSource(expected), file.json);
   await store.update(bot.id, {}, { expected: next.avatar.revision, file: null });
   assert.equal((await store.get(bot.id)).avatar, undefined);
   await store.update(bot.id, {}, { expected: null, file });
   await store.remove(bot.id);
-  assert.deepEqual(await readdir(join(root, "avatars")), []);
+  assert.equal((await store.listAvatars()).length, 3);
 });
 
 test("optional idle pose, lock parameters, data limits and animation checks", () => {
@@ -81,4 +81,65 @@ test("static avatars use the supplied composite or preserve back-to-front layer 
   const { staticLayers } = await import("../shared/avatar.ts");
   assert.deepEqual(staticLayers({ face, flat: "flat" }), ["flat"]);
   assert.deepEqual(staticLayers({ face, hair: "hair", eyes: "eyes", back: "back" }), ["back", face, "eyes", "hair"]);
+});
+
+test("uploaded originals survive cancellation, same-name uploads, Bot deletion and restart", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bots-library-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root);
+  await assert.rejects(store.uploadAvatar({ ...file, json: "{}" }), /AVATAR_INVALID/);
+  const first = await store.uploadAvatar(file);
+  const second = await store.uploadAvatar({ ...file, json: JSON.stringify({ ...pack, layers: { face } }) });
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(avatarDimensions(first.thumbnail), [64, 64]);
+  assert.equal("json" in first, false);
+  const reopened = createStore(root);
+  assert.deepEqual((await reopened.listAvatars()).map(a => a.id), [second.id, first.id]);
+  assert.equal(await reopened.avatarSource(first.id), file.json);
+  const bot = await reopened.create({ name: "First" }, { avatar: { expected: null, source: first.id } });
+  await reopened.remove(bot.id);
+  assert.equal(await createStore(root).avatarSource(first.id), file.json);
+  await assert.rejects(reopened.create({ name: "Invalid" }, { avatar: { expected: null, source: crypto.randomUUID() } }));
+});
+
+test("shared artwork has independent Bot colors, preserves eyes and restores its original", async (t) => {
+  const { PNG } = await import("pngjs");
+  const root = await mkdtemp(join(tmpdir(), "bots-colors-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root);
+  const json = JSON.stringify({ ...pack, layers: { face, eyes: face, flat: face } });
+  const { id: source } = await store.uploadAvatar({ ...file, json });
+  const one = await store.create({ name: "One" }, { avatar: { expected: null, source, tint: "#83CBAC" } });
+  const two = await store.create({ name: "Two" }, { avatar: { expected: null, source } });
+  const rendered = parseAvatar(await createStore(root).readAvatar(one.id, one.avatar.revision));
+  assert.deepEqual([...PNG.sync.read(Buffer.from(rendered.layers.face.split(",")[1], "base64")).data], [131, 203, 172, 255]);
+  assert.equal(rendered.layers.eyes, face);
+  assert.equal(rendered.layers.flat, undefined);
+  assert.equal(await store.readAvatar(two.id, two.avatar.revision), json);
+  const restored = await store.update(one.id, {}, { expected: one.avatar.revision, source });
+  assert.equal(await store.readAvatar(one.id, restored.avatar.revision), json);
+  await assert.rejects(store.update(one.id, {}, { expected: one.avatar.revision, source }), /AVATAR_CONFLICT/);
+});
+
+test("existing saved avatars enter the library before switching to a preset", async (t) => {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const root = await mkdtemp(join(tmpdir(), "bots-legacy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const revision = crypto.randomUUID();
+  const bot = await createStore(root).get("primary");
+  await mkdir(join(root, "avatars"));
+  await writeFile(join(root, "avatars", revision + ".json"), JSON.stringify(file.json));
+  await writeFile(join(root, "assistants.json"), JSON.stringify([{ ...bot, avatar: { revision, name: file.name } }]));
+  const store = createStore(root);
+  await store.update(bot.id, {}, { expected: revision, file: null });
+  assert.equal((await store.listAvatars())[0].name, file.name);
+  assert.equal(await store.avatarSource(revision), file.json);
+});
+
+test("library entries only expose embedded PNG thumbnails and colors must be six-digit hex", async () => {
+  const { avatarChange, libraryAvatar } = await import("../shared/avatar.ts");
+  const id = crypto.randomUUID();
+  assert.equal(libraryAvatar.safeParse({ id, name: file.name, thumbnail: "https://example.com/icon.png" }).success, false);
+  assert.equal(avatarChange.safeParse({ expected: null, source: id, tint: "#FFFFFF" }).success, true);
+  assert.equal(avatarChange.safeParse({ expected: null, source: id, tint: "blue" }).success, false);
 });

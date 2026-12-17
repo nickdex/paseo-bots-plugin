@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { validateAvatar } from "./avatar.ts";
-import { parseAvatar, type AvatarChange } from "../shared/avatar.ts";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { renderAvatar, validateAvatar } from "./avatar.ts";
+import type { AvatarChange, AvatarFile, LibraryAvatar } from "../shared/avatar.ts";
+import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { defaultBotColor, type Bot, type Profile } from "../shared/bots.ts";
 import type { McpConfig } from "../shared/private-mcp.ts";
@@ -52,40 +52,66 @@ export function createStore(root: string, seedOnRead = true, directory = async (
   const serialized = createSerialQueue();
   const avatars = join(root, "avatars");
   const avatarPath = (revision: string) => join(avatars, revision + ".json");
-  async function saveAvatar(bots: StoredAssistant[], bot: StoredAssistant, change?: AvatarChange, signal?: AbortSignal) {
-    const old = bot.avatar?.revision;
-    if (change && change.expected !== (old ?? null)) throw new Error("AVATAR_CONFLICT");
-    const file = change?.file;
-    if (file) {
-      await validateAvatar(file.json, directory).catch(() => { throw new Error("AVATAR_INVALID"); });
-      bot.avatar = { revision: randomUUID(), name: file.name };
-      await writeJson(avatarPath(bot.avatar.revision), file.json, { flush: true, signal });
-    } else if (change) delete bot.avatar;
+  const libraryFile = join(root, "avatar-library.json");
+  async function library() {
+    const entries = await readJson<LibraryAvatar[] | null>(libraryFile, null);
+    if (entries) return entries;
+    const existing: LibraryAvatar[] = [];
+    for (const { avatar } of await readSaved() ?? []) {
+      if (!avatar) continue;
+      const id = avatar.source ?? avatar.revision;
+      const json = await readJson(avatarPath(id), "");
+      const thumbnail = json && await validateAvatar(json, directory).catch(() => "");
+      if (thumbnail) existing.push({ id, name: avatar.name, thumbnail });
+    }
+    await writeJson(libraryFile, existing, { flush: true });
+    return existing;
+  }
+  async function uploadAvatar(file: AvatarFile) {
+    const thumbnail = await validateAvatar(file.json, directory).catch(() => { throw new Error("AVATAR_INVALID"); });
+    const entry = { id: randomUUID(), name: file.name, thumbnail };
+    const entries = await library();
+    await writeJson(avatarPath(entry.id), file.json, { flush: true });
     try {
-      await save(bots, signal);
+      await writeJson(libraryFile, [entry, ...entries], { flush: true });
     } catch (error) {
-      if (file && bot.avatar) await rm(avatarPath(bot.avatar.revision), { force: true }).catch(() => undefined);
+      await rm(avatarPath(entry.id), { force: true });
       throw error;
     }
-    if (old && change) await rm(avatarPath(old), { force: true }).catch(() => undefined);
+    return entry;
+  }
+  async function sourceEntry(source: string) {
+    const entry = (await library()).find((item) => item.id === source);
+    if (!entry) throw new Error("AVATAR_INVALID");
+    return entry;
+  }
+  async function artwork(source: string, tint?: string) {
+    const json = await readJson(avatarPath(source), "");
+    return renderAvatar(json, directory, tint).catch(() => { throw new Error("AVATAR_INVALID"); });
+  }
+  async function saveAvatar(bots: StoredAssistant[], bot: StoredAssistant, change?: AvatarChange, signal?: AbortSignal) {
+    if (change && change.expected !== (bot.avatar?.revision ?? null)) throw new Error("AVATAR_CONFLICT");
+    if (change && "source" in change) {
+      const { source, tint } = change;
+      const { name } = await sourceEntry(source);
+      await artwork(source, tint);
+      bot.avatar = { revision: randomUUID(), name, source, tint };
+    } else if (change?.file) {
+      const { id, name } = await uploadAvatar(change.file);
+      bot.avatar = { revision: id, name, source: id };
+    } else if (change && bot.avatar) {
+      await library();
+      delete bot.avatar;
+    }
+    await save(bots, signal);
   }
   const save = (bots: StoredAssistant[], signal?: AbortSignal) => writeJson(file, bots, { indent: 2, signal });
   async function readSaved(): Promise<StoredAssistant[] | null> {
     const stored = await readJson<(Omit<StoredAssistant, "portrait"> & { portrait: StoredPortrait })[] | undefined>(file, undefined);
     return stored === undefined ? null : stored.map((bot) => ({ ...bot, portrait: currentPortrait(bot.portrait), memoryEnabled: bot.memoryEnabled ?? true }));
   }
-  let collected = false;
   async function read(): Promise<StoredAssistant[]> {
     const saved = await readSaved();
-    if (!collected) {
-      collected = true;
-      const current = new Set(saved?.map((bot) => bot.avatar?.revision + ".json"));
-      for (const entry of await readdir(avatars).catch(() => [])) {
-        if (/^[a-f0-9-]{36}\.json(?:\.tmp)?$/.test(entry) && !current.has(entry)) {
-          await rm(join(avatars, entry), { force: true }).catch(() => undefined);
-        }
-      }
-    }
     if (saved || !seedOnRead) return saved ?? [];
     const bots = defaultBots();
     await save(bots);
@@ -114,11 +140,16 @@ export function createStore(root: string, seedOnRead = true, directory = async (
     }),
     list: () => serialized(async () => (await read()).map(publicAssistant)),
     get: (id: string) => serialized(async () => publicAssistant(find(await read(), id))),
+    listAvatars: () => serialized(library),
+    uploadAvatar: (file: AvatarFile) => serialized(() => uploadAvatar(file)),
+    avatarSource: (source: string, tint?: string) => serialized(async () => {
+      await sourceEntry(source);
+      return artwork(source, tint);
+    }),
     readAvatar: (id: string, revision: string) => serialized(async () => {
-      if (find(await read(), id).avatar?.revision !== revision) throw new Error("AVATAR_CONFLICT");
-      const json = await readJson(avatarPath(revision), "");
-      parseAvatar(json);
-      return json;
+      const { avatar } = find(await read(), id);
+      if (avatar?.revision !== revision) throw new Error("AVATAR_CONFLICT");
+      return artwork(avatar.source ?? revision, avatar.tint);
     }),
     readMcp: (id: string) => serialized(async () => find(await read(), id).privateMcp ?? { revision: 0, servers: [] }),
     writeMcp: (id: string, revision: number, config: McpConfig) => mutate((bots) => {
@@ -177,9 +208,9 @@ export function createStore(root: string, seedOnRead = true, directory = async (
     remove: (id: string) => serialized(async () => {
       const bots = await read();
       const bot = find(bots, id);
+      if (bot.avatar) await library();
       bots.splice(bots.indexOf(bot), 1);
       await save(bots);
-      if (bot.avatar) await rm(avatarPath(bot.avatar.revision), { force: true }).catch(() => undefined);
       return publicAssistant(bot);
     }),
     bind: (id: string, agentId: string, verified = true, workspaceId?: string) => mutate((bots) => {

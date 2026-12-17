@@ -3,11 +3,16 @@ import { z } from "zod";
 
 export const avatarLimit = 2 * 1024 * 1024;
 const filename = z.string().min(1).max(255).regex(/^[^/\\\x00-\x1f]+$/);
-export const avatarRef = z.object({ revision: z.uuid(), name: filename });
-export const avatarChange = z.object({
-  expected: z.uuid().nullable(),
-  file: z.object({ name: filename, json: z.string().max(avatarLimit) }).nullable(),
-});
+export const avatarTint = z.string().regex(/^#[0-9a-f]{6}$/i);
+export const avatarFile = z.object({ name: filename, json: z.string().max(avatarLimit) });
+export const libraryAvatar = z.object({ id: z.uuid(), name: filename, thumbnail: z.string().startsWith("data:image/png;base64,") });
+export const avatarRef = z.object({ revision: z.uuid(), name: filename, source: z.uuid().optional(), tint: avatarTint.optional() });
+export const avatarChange = z.union([
+  z.strictObject({ expected: z.uuid().nullable(), file: avatarFile.nullable() }),
+  z.strictObject({ expected: z.uuid().nullable(), source: z.uuid(), tint: avatarTint.optional() }),
+]);
+export type AvatarFile = z.infer<typeof avatarFile>;
+export type LibraryAvatar = z.infer<typeof libraryAvatar>;
 export type AvatarChange = z.infer<typeof avatarChange>;
 
 const n = z.number().min(-360).max(360);

@@ -1540,6 +1540,10 @@ export default function contribute(server: PluginServerContext) {
             return rest;
           }) };
         }
+        if (input.op === "avatar-library") {
+          return { avatars: input.file ? [await store.uploadAvatar(input.file)] : await store.listAvatars() };
+        }
+        if (input.op === "avatar-source") return { avatarJson: await store.avatarSource(input.source, input.tint) };
         if (input.op === "agent-options") {
           if (input.id) await store.get(input.id);
           const cwd = await profileConfigCwd(input.id);
@@ -1795,7 +1799,8 @@ export default function contribute(server: PluginServerContext) {
         return { error: errorCode(error) };
       }
     }
-    if ((input.op === "mail-draft" && input.kind === "operate") || input.op === "mail-settings" || input.op === "mail" || input.op === "list" || input.op === "get" || input.op === "avatar" || input.op === "viewed" || input.op === "agent-options" ||
+    if (input.op === "avatar-source" || input.op === "avatar-library" ||
+        (input.op === "mail-draft" && input.kind === "operate") || input.op === "mail-settings" || input.op === "mail" || input.op === "list" || input.op === "get" || input.op === "avatar" || input.op === "viewed" || input.op === "agent-options" ||
         (input.op === "memory" && input.change.action === "list") ||
         (input.op === "tasks" && (input.change.action === "list" || input.change.action === "run" || input.change.action === "list_hub_triggers")) ||
         (input.op === "skills" && (input.change.action === "list" || input.change.action === "preview"))) return execute();

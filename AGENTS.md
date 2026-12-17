@@ -67,7 +67,7 @@
 ## Settings and dialogs
 
 - Open Bot settings from the settings button on the sidebar row. Include role, memory, Skills, and scheduled tasks. Use native chat for session actions. Support managing memory, private Skills, and scheduled tasks both in chat and manually in settings.
-- Use the same set of chibi avatar styles and consistent dimensions for all built-in presets. Let users switch presets horizontally. Ally defaults to a rounded-square mint avatar (#83CBAC). Give colors their own row, with presets and the custom picker in the same area.
+- Use the same set of chibi avatar styles and consistent dimensions for all built-in presets. Wrap preset and uploaded avatars onto additional rows as needed. Ally defaults to a rounded-square mint avatar (#83CBAC). Give colors their own row, with presets and the custom picker in the same area.
 - Leave 8 px between labels and controls for avatar, color, and form fields. Provide brief localized examples or prompts for blank name, role instruction, memory, Skill, and scheduled task fields. Use the host's secondary text color for placeholders.
 - Reuse the forms, buttons, and footer from `client/ui.tsx` in dialogs. Give the footer 8 px of top padding and align Cancel and the primary action at the right. Where applicable, place Delete at the left. Use the same divider-free footer for creation, editing, importing, and deletion confirmation.
 - In an empty state, show the current state and available actions, with one instance of each action. Show one progress indicator in a compact loading area. On failure, show an inline message and offer a retry when available.

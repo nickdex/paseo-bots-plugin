@@ -62,19 +62,19 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
   reachableHostIds, registeredHostIds, onClose }: {
   theme: Theme; data: AssistantData; bot?: Bot; hostId?: string; onClose(): void;
 } & HostOptions) {
-  const avatarDraft = useAvatarDraft(bot);
+  const [selectedHostId, setSelectedHostId] = useState(hostId ?? currentHostId);
+  const avatarDraft = useAvatarDraft(data, selectedHostId, bot);
   const [profile, setProfile] = useState<Profile>(() => ({
     name: bot?.name ?? "", role: bot?.role ?? "", portrait: bot?.portrait ?? "bean", color: bot?.color ?? defaultBotColor,
     delegationNote: bot?.delegationNote ?? "", defaultMailboxId: bot?.defaultMailboxId,
   }));
   const [original] = useState(profile);
-  const savedAvatarOnly = avatarDraft.saved && avatarDraft.custom && !avatarDraft.candidate && profile === original;
+  const savedAvatarOnly = avatarDraft.saved && avatarDraft.custom && !avatarDraft.change && profile === original;
   const [hovered, setHovered] = useState<string | null>(null);
   const tooltip = { hovered, setHovered };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [nameFocusRequest, requestNameFocus] = useState(0);
   const colorValidation = useRef<ColorValidation>(null);
-  const [selectedHostId, setSelectedHostId] = useState(hostId ?? currentHostId);
   const { target } = useUiMetrics();
   const { t, pending, pendingInput, error, change, setError } = data;
   const toast = useToast();
@@ -125,9 +125,14 @@ function ProfileEditor({ theme, data, bot, hostId, hosts, currentHostId, current
     <View style={{ ...wrapRow, gap: 4 }}>
       {selectableHosts.map((host) => {
         const selected = selectedHostId === host.serverId;
+        const disabled = pending || avatarDraft.busy || !host.available;
         return <Pressable key={host.serverId} accessibilityRole="button"
-          accessibilityLabel={host.label} accessibilityState={{ selected, disabled: pending || !host.available }} disabled={pending || !host.available}
-          onPress={() => { setSelectedHostId(host.serverId); setProfile((current) => ({ ...current, agentConfig: undefined })); }}
+          accessibilityLabel={host.label} accessibilityState={{ selected, disabled }} disabled={disabled}
+          onPress={() => {
+            if (!selected) avatarDraft.choose();
+            setSelectedHostId(host.serverId);
+            setProfile((current) => ({ ...current, agentConfig: undefined }));
+          }}
           style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => ({
             minHeight: target, maxWidth: "100%", paddingHorizontal: 12, paddingVertical: 4, borderRadius: 8, borderWidth: 1,
             borderColor: selected ? theme.colors.accent : theme.colors.border,

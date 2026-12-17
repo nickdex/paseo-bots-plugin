@@ -388,8 +388,9 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
   const github = task?.trigger.source === "github" ? task.trigger : undefined;
   const fields = connection.data;
   const loading = (!task && tasks.isFetching) || connection.isLoading;
-  const pr = github?.event === "pull_request";
   const title = t((task?.trigger.source ?? dialogSource) === "github" ? "eventConnectGitHub" : "eventConnectWebhook");
+  const helpIconSize = 16;
+  const helpHighlightSize = dialogSource ? target : 32;
   const helpControl = task && fields && <Pressable ref={bindHelpButton} accessibilityRole="button"
     accessibilityLabel={t("eventConnectionHelp")} accessibilityState={{ expanded: Boolean(help) }}
     aria-controls={help ? helpId : undefined}
@@ -398,12 +399,15 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
     onFocus={() => setHelpFocused(true)}
     onBlur={() => { setHelpFocused(false); setHelp((open) => open === "pinned" ? undefined : open); }}
     onPress={() => setHelp((open) => open === "pinned" ? undefined : "pinned")}
-    style={({ pressed }) => ({
-      width: target, height: target, alignItems: "center", justifyContent: "center", borderRadius: 8,
+    style={{ width: target, height: target, alignItems: "center", justifyContent: "center",
+      marginEnd: dialogSource ? 0 : (helpIconSize - target) / 2 }}>
+    {({ pressed }) => <View style={{
+      width: helpHighlightSize, height: helpHighlightSize, alignItems: "center", justifyContent: "center", borderRadius: 8,
       backgroundColor: pressed || help ? theme.colors.surface2 : "transparent",
       borderWidth: 1, borderColor: helpFocused ? theme.colors.accent : "transparent",
-    })}>
-    <Icon name="Info" size={16} color={theme.colors.foregroundMuted} />
+    }}>
+      <Icon name="Info" size={helpIconSize} color={theme.colors.foregroundMuted} />
+    </View>}
   </Pressable>;
   const icon = github || dialogSource === "github" ? "Github" : "Webhook";
   const content = <View style={{ gap: 12, position: "relative" }}>
@@ -417,10 +421,6 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
     {task && fields && <>
       {help && <Tooltip anchor={helpButton} panelRef={helpPanel} id={helpId} theme={theme}
         pinned={help === "pinned"} nativeTop={0} testID="bot-event-connect-instructions">
-        <ModalText theme={theme} size="caption" wrap>{t(github ? (pr ? "eventGitHubPrSteps" : "eventGitHubIssueSteps") : "eventWebhookSteps")}</ModalText>
-        <ModalText theme={theme} size="caption" wrap>{github
-          ? t(pr ? "eventGitHubPrTest" : "eventGitHubIssueTest", { repo: github.repository })
-          : t("eventWebhookFirstTest")}</ModalText>
         <ModalText theme={theme} size="caption" wrap>{t("eventPublicAccess", { origin: fields.localOrigin })}</ModalText>
         <ModalText theme={theme} size="caption" wrap>{t("eventPublicUrl")}</ModalText>
       </Tooltip>}
@@ -459,7 +459,7 @@ export function EventConnectionSettings(props: Props & { taskId: string; onClose
     <ActionBar><Button theme={theme} primary label={t(dialogSource ? "cancel" : "eventBack")} onPress={onClose} /></ActionBar>
   </View>;
 
-  if (!dialogSource) return <FormCard theme={theme} title={title} icon={icon} headingAction={helpControl}>{content}</FormCard>;
+  if (!dialogSource) return <FormCard theme={theme} title={title} headingAction={helpControl}>{content}</FormCard>;
   return <Modal open title={title} icon={<View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
     <Icon name={icon} size={16} color={theme.colors.foregroundMuted} />
     {helpControl}

@@ -293,10 +293,10 @@ export function TextAction({ theme, label, onPress, accessibleLabel, underline, 
 }
 
 export function CardTitle({ theme, icon, tone, children }: {
-  theme: Theme; icon: string; tone?: string; children: ReactNode;
+  theme: Theme; icon?: string; tone?: string; children: ReactNode;
 }) {
   return <View style={row}>
-    <View aria-hidden style={{ flexShrink: 0 }}><Icon name={icon} size={16} color={tone ?? theme.colors.foregroundMuted} /></View>
+    {icon && <View aria-hidden style={{ flexShrink: 0 }}><Icon name={icon} size={16} color={tone ?? theme.colors.foregroundMuted} /></View>}
     <View style={{ flexShrink: 1, minWidth: 0 }}><ModalText theme={theme} strong wrap>{children}</ModalText></View>
   </View>;
 }
@@ -388,7 +388,7 @@ export function ReadField({ theme, label, children, column, labelWidth }: {
 }
 
 export function FormCard({ theme, title, icon, headingAction, testID, children }: {
-  theme: Theme; title: string; icon: string; headingAction?: ReactNode; testID?: string; children: ReactNode;
+  theme: Theme; title: string; icon?: string; headingAction?: ReactNode; testID?: string; children: ReactNode;
 }) {
   const { narrow, onLayout } = useFieldLayout();
   return <Card testID={testID} onLayout={onLayout} style={{ borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border,

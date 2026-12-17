@@ -315,12 +315,43 @@ test("a fresh sidebar cache restores the last successful list from local storage
     assert.doesNotMatch([...stored.values()].join(), /Private instructions/);
     assert.doesNotMatch(renderSidebar({ host: { id: "another-host", label: "Other" } }, new QueryClient()), /Ally/);
 
+    const [listKey, saved] = [...stored][0];
+    const incomplete = JSON.parse(saved);
+    delete incomplete.bots[0].archivedAt;
+    stored.set(listKey, JSON.stringify(incomplete));
+    assert.doesNotMatch(renderSidebar({}, new QueryClient()), /aria-label="Ally"/);
+
+    const archivedAt = "2026-12-14T00:00:00.000Z";
+    const ally = { ...fixture, primary: true, agentId: null };
+    const river = { ...ally, id: "458a22d5-d844-4572-a61d-3fd4b0b7728b", primary: false, name: "River" };
+    const retired = { ...river, id: "558c20ac-b48d-44a7-9048-586408cc3b9e", name: "Retired", archivedAt };
+    const studio = { id: "4958df5c-8696-4e3b-ad71-f56ef45d52fc", name: "Studio", version: 1,
+      members: [ally.id, river.id], instructions: "Private rules", firstTask: "Private request" };
+    const teamKey = ["teams", "host"];
+    firstSession.setQueryData(teamKey, {
+      teams: [studio, { ...studio, id: "91ca87cb-17af-4b46-b442-ddfc68c395f4", name: "PastTeam", archivedAt }],
+      sessions: [{ team: studio.id, main: "Private chat", running: true, tasks: [], approvals: {} }],
+    });
+    firstSession.setQueryData(key, { bots: [ally, river, retired], registeredHostIds: ["host", "peer"] });
+    const warm = renderSidebar({}, new QueryClient());
+    assert.match(warm, /Studio/);
+    assert.match(warm, /aria-label="teamLabel"/);
+    assert.match(warm, /archivedBots \(2\)/);
+    assert.doesNotMatch(warm, /Retired|PastTeam|paseo-bot-status-running/);
+    assert.doesNotMatch([...stored.values()].join(), /Private/);
+    assert.doesNotMatch(renderSidebar({ host: { id: "peer", label: "Peer" } }, new QueryClient()), /Studio/);
+    firstSession.setQueryData(teamKey, { teams: [] });
+    const cleared = renderSidebar({}, new QueryClient());
+    assert.doesNotMatch(cleared, /Studio/);
+    assert.match(cleared, /archivedBots \(1\)/);
+
     firstSession.setQueryData(key, { bots: [], registeredHostIds: ["host"] });
     const empty = renderSidebar({}, new QueryClient());
     assert.doesNotMatch(empty, /Ally|aria-label="loading"/);
   } finally {
     disconnect();
     firstSession.removeQueries({ queryKey: key });
+    firstSession.removeQueries({ queryKey: ["teams", "host"] });
     if (storage) Object.defineProperty(globalThis, "localStorage", storage);
     else delete globalThis.localStorage;
   }

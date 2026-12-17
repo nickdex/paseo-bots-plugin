@@ -3,7 +3,8 @@ import { useRpc, useSubscription, useTranslation, type PluginClientContext, type
 import { QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { TurboModuleRegistry, type TurboModule } from "react-native";
-import type { z } from "zod";
+import { z } from "zod";
+import { profileSchema, type TeamResult } from "../shared/teams";
 import { assistantChanges, assistantRpc, type ChangeTarget } from "../shared/bots";
 import { messages } from "./strings";
 import { createSidebarOrder } from "./sidebar-order";
@@ -12,7 +13,14 @@ const listKey = ["assistants", "list"];
 const changeKey = ["assistants", "change"];
 const listStorageKey = "personal-assistants:list:v1";
 const orderStorageKey = "personal-assistants:sidebar-order:v1";
-const listSnapshot = assistantRpc.output.pick({ bots: true, registeredHostIds: true }).required();
+const teamStorageKey = (hostId: string) => "personal-assistants:teams:v1:" + hostId;
+const archivedAt = z.string().min(1).nullable().transform(value => value ?? undefined);
+const listSnapshot = assistantRpc.output.pick({ registeredHostIds: true }).required().extend({
+  bots: assistantRpc.output.shape.bot.unwrap().extend({ archivedAt }).array(),
+});
+const teamSnapshot = profileSchema.pick({ name: true, members: true }).extend({
+  id: z.uuid(), agentId: z.string().optional(), archivedAt,
+}).array();
 const storage = globalThis as typeof globalThis & {
   localStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void };
 };
@@ -83,17 +91,36 @@ export function useSidebarOrder() {
 function createAssistantCache() {
   const cache = new QueryClient();
   cache.getQueryCache().subscribe((event) => {
-    if (event.type !== "updated" || event.action.type !== "success" ||
-      event.query.queryKey.length !== listKey.length || !listKey.every((key, index) => event.query.queryKey[index] === key)) return;
-    const list = cache.getQueryData<AssistantResult>(listKey);
-    if (!list?.bots || !list.registeredHostIds?.length) return;
-    const bots = list.bots.map(({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline, archivedAt }) =>
-      ({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline, archivedAt, role: "" }));
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    const key = event.query.queryKey;
+    if (key.length !== 2) return;
     try {
-      storage.localStorage?.setItem(listStorageKey, JSON.stringify({ bots, registeredHostIds: list.registeredHostIds }));
+      if (!storage.localStorage) return;
+      if (key[0] === "teams" && typeof key[1] === "string") {
+        const teams = cache.getQueryData<TeamResult>(key)?.teams;
+        if (!teams) return;
+        const name = teamStorageKey(key[1]);
+        const value = JSON.stringify(teams.map(({ id, name, members, agentId, archivedAt }) =>
+          ({ id, name, members, agentId, archivedAt: archivedAt ?? null })));
+        if (storage.localStorage.getItem(name) !== value) storage.localStorage.setItem(name, value);
+        return;
+      }
+      if (!listKey.every((part, index) => key[index] === part)) return;
+      const list = cache.getQueryData<AssistantResult>(listKey);
+      if (!list?.bots || !list.registeredHostIds?.length) return;
+      const bots = list.bots.map(({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline, archivedAt }) =>
+        ({ id, name, portrait, color, primary, agentId, hostId, hostLabel, offline, archivedAt: archivedAt ?? null, role: "" }));
+      storage.localStorage.setItem(listStorageKey, JSON.stringify({ bots, registeredHostIds: list.registeredHostIds }));
     } catch { /* The in-memory list still works when local storage is unavailable. */ }
   });
   return cache;
+}
+
+export function readTeamSnapshot(hostId: string) {
+  try {
+    const raw = storage.localStorage?.getItem(teamStorageKey(hostId));
+    if (raw) return teamSnapshot.parse(JSON.parse(raw));
+  } catch { /* A missing or invalid snapshot is a cold start. */ }
 }
 
 function readAssistantSnapshot(hostId: string) {

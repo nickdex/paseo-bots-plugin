@@ -82,6 +82,7 @@ export function useTeams(hostId: string) {
   }
   return {
     teams: query.data?.teams,
+    refetch: query.refetch,
     sessions: query.data?.sessions,
     offline: query.isError || !!(host && host.status !== "online"),
     run,
@@ -91,7 +92,8 @@ export function useTeams(hostId: string) {
     label,
   };
 }
-export function teamTiles(teams: Team[], sessions: Progress[], hostId: string, offline: boolean): Bot[] {
+type SidebarTeam = Pick<Team, "id" | "name" | "archivedAt" | "agentId" | "memoryEnabled">;
+export function teamTiles(teams: SidebarTeam[], sessions: Progress[], hostId: string, offline: boolean): Bot[] {
   const grouped = new Map<string, Progress[]>();
   for (const session of sessions) {
     const group = grouped.get(session.team);

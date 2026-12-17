@@ -6,7 +6,7 @@ import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, Text, View, useWindowDimensions, type GestureResponderEvent, type ViewStyle } from "react-native";
 import { BOT_HOST_METADATA_KEY, BOT_METADATA_KEY, type Bot, type ReviewScope } from "../shared/bots";
 import { DELEGATION_BOT_KEY } from "../shared/delegation";
-import { readSidebarValue, writeSidebarValue, sidebarOrder, useAssistantChanges, useAssistantData, useAssistantList, useSidebarOrder, type AssistantData } from "./data";
+import { readTeamSnapshot, readSidebarValue, writeSidebarValue, sidebarOrder, useAssistantChanges, useAssistantData, useAssistantList, useSidebarOrder, type AssistantData } from "./data";
 import { botOrderKey, sortSidebarBots } from "./sidebar-order";
 import { clearSuspendedMailEvent, subscribeMailEventResume } from "./event-tasks";
 import { AssistantSettings } from "./settings";
@@ -330,11 +330,18 @@ export function AssistantSidebar({ theme, composerClient, host, layout, openScre
   const teams = useTeams(host.id);
   const [editor, editTeam] = useState<Team | "new">();
   const addBot = () => setSettings({ title: t("add") });
-  const teamFor = (bot: Bot) => teams.teams?.find(x => x.id === bot.id && bot.hostId === host.id);
+  const sidebarTeams = useMemo(() => teams.teams ?? readTeamSnapshot(host.id) ?? [], [teams.teams, host.id]);
+  async function editExistingTeam(id: string) {
+    const current = teams.teams ?? (await teams.refetch()).data?.teams;
+    const team = current?.find(item => item.id === id);
+    if (team) editTeam(team);
+    else teams.setError(t("teamUnavailable"));
+  }
+  const teamFor = (bot: Bot) => sidebarTeams.find(x => x.id === bot.id && bot.hostId === host.id);
   const localBots = (botList.data?.bots ?? []).filter(bot => (bot.hostId ?? host.id) === host.id);
   const listedBots = useMemo(() => botList.data?.bots && [...botList.data.bots,
-    ...teamTiles(teams.teams ?? [], teams.sessions ?? [], host.id, teams.offline)],
-    [botList.data?.bots, teams.teams, teams.sessions, teams.offline, host.id]);
+    ...teamTiles(sidebarTeams, teams.sessions ?? [], host.id, teams.offline)],
+    [botList.data?.bots, sidebarTeams, teams.sessions, teams.offline, host.id]);
   function openTeam(id: string) {
     const request = ++latestOpen.current;
     void teams.run({ op: "open", id }).then(result => {
@@ -548,7 +555,7 @@ export function AssistantSidebar({ theme, composerClient, host, layout, openScre
             active={bot === activeBot}
             onPress={() => openBot(bot)}
             settingsLabel={bot.name + " · " + t("settings")}
-            onSettings={() => team ? editTeam(team) : setSettings({ id: bot.id, hostId: bot.hostId, title: t("settings") })}
+            onSettings={() => team ? void editExistingTeam(team.id) : setSettings({ id: bot.id, hostId: bot.hostId, title: t("settings") })}
             touchLayout={touchLayout}
             dragging={drag.source === tile.key}
             onLongPress={tiles.some(({ key }) => canDrop(tile.key, key))
@@ -565,7 +572,7 @@ export function AssistantSidebar({ theme, composerClient, host, layout, openScre
       onOpenChange={(open) => { if (!open) setArchiveOpen(false); }}>
       <Modal.Content contentContainerStyle={{ paddingHorizontal: inset, paddingVertical: 12 }}>
         {archivedBots.filter(teamFor).map(bot => <Pressable key={bot.id} style={{ ...row, padding: 12 }}
-          onPress={() => { setArchiveOpen(false); editTeam(teamFor(bot)); }}>
+          onPress={() => { setArchiveOpen(false); void editExistingTeam(bot.id); }}>
           <TeamAvatar faces={teamFor(bot)!.members.flatMap(id => localBots.filter(b => b.id === id))} />
           <ModalText theme={theme}>{bot.name} · {t("teamRestore")}</ModalText>
         </Pressable>)}

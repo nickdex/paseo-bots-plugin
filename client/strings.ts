@@ -969,10 +969,15 @@ const translations = {
   eventConnect: ["Connection settings", "연결 설정", "接入设置"],
   eventConnectGitHub: ["Connect GitHub", "GitHub 연결", "接入 GitHub"],
   eventConnectWebhook: ["Connect Webhook", "Webhook 연결", "接入 Webhook"],
-  eventLocalProxy: [
-    "Forward the /bot-events/ path from your HTTPS reverse proxy to {{origin}}. Use the public HTTPS origin in the sender’s URL.",
-    "HTTPS 리버스 프록시에서 /bot-events/ 경로를 {{origin}}(으)로 전달하고, 발신자 URL에는 공개 HTTPS origin을 사용하세요.",
-    "将 HTTPS 反向代理的 /bot-events/ 路径转发到 {{origin}}，在发送方的 URL 中使用公网 HTTPS 域名。",
+  eventPublicAccess: [
+    "Set up public access once for all Bots on this daemon. For Tailscale Funnel, sign in on the host and run:\ntailscale funnel --bg {{origin}}\nFollow any authorization prompt. An existing HTTPS proxy can forward /bot-events/ to {{origin}} instead.",
+    "모든 Bot이 웹훅 포트를 공유하므로 한 번만 설정하세요. Tailscale Funnel로 공개하려면 호스트에서 로그인 후 실행하세요.\ntailscale funnel --bg {{origin}}\n승인 요청이 표시되면 안내를 따르세요. 기존 HTTPS 프록시로 /bot-events/를 {{origin}}에 전달해도 됩니다.",
+    "所有 Bot 共用一个 Webhook 端口，公网访问只需配置一次。使用 Tailscale Funnel 时，在主机上登录后运行以下命令，按提示授权。\ntailscale funnel --bg {{origin}}\n也可用已有的 HTTPS 反向代理将 /bot-events/ 转发到 {{origin}}。",
+  ],
+  eventPublicUrl: [
+    "Set PASEO_BOT_EVENTS_PUBLIC_URL in the Paseo daemon’s environment to the Funnel or proxy HTTPS address without a path. Restart Paseo and copy each task’s URL.",
+    "Paseo 데몬 환경 변수 PASEO_BOT_EVENTS_PUBLIC_URL에 경로를 제외한 Funnel 또는 프록시의 HTTPS 주소를 설정하세요. Paseo를 다시 시작한 뒤 각 작업의 URL을 복사하세요.",
+    "在启动 Paseo 的环境中，将 PASEO_BOT_EVENTS_PUBLIC_URL 设为公网 HTTPS 地址（不含路径）。重启 Paseo 后，复制各任务的完整地址。",
   ],
   eventConnectionHelp: ["Connection instructions", "연결 안내", "接入说明"],
   eventConnectionType: ["Event type", "이벤트 유형", "事件类型"],

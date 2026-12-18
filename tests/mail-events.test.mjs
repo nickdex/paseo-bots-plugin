@@ -385,3 +385,80 @@ test("mail management recognizes an applied change after interruption before wri
   const disk = JSON.parse(await readFile(join(root, "mail", "connections.json"), "utf8"));
   assert.equal(disk.connections[0].id, id);
 });
+
+test("IMAP search falls back to headers after a server refusal and keeps filters across pages", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bot-imap-search-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const id = randomUUID();
+  const account = { id, generation: "one", secret: { imap: {} }, folders: [{ id: "INBOX", inbox: true }] };
+  const queries = [];
+  let total = 145;
+  const client = {
+    mailbox: { uidValidity: 91 },
+    getMailboxLock: async (folder, options) => {
+      assert.equal(folder, "INBOX");
+      assert.equal(options.readOnly, true);
+      return { release() {} };
+    },
+    search: async (query, options) => {
+      assert.equal(options.uid, true);
+      queries.push(query);
+      if (query.from || query.subject) return false;
+      const last = query.uid ? Number(query.uid.split(":")[1]) : total;
+      return Array.from({ length: last }, (_, i) => i + 1);
+    },
+    fetchAll: async (uids, fields, options) => {
+      assert.equal(options.uid, true);
+      assert.deepEqual(fields, { envelope: true, internalDate: true });
+      return [...uids].reverse().map(uid => ({
+        uid, internalDate: new Date(uid === 35 ? "2026-12-01T00:00:01Z" : "2026-12-01T12:00:00Z"),
+        envelope: {
+          subject: uid > 35 ? "Other" : "发票 AbC " + uid,
+          from: [{ address: uid === 34 ? "notbilling@example.com" : "Billing@example.com" }],
+        },
+      }));
+    },
+  };
+  const operations = createMailOperations(root, { get: async () => account, require: async () => account },
+    { use: (_, __, fn) => fn(client) }, new AbortController().signal);
+  const first = await operations.search("bot", { connectionId: id, subject: "发票 abc", from: "billing@example.com",
+    since: "2026-12-01T10:00:00Z", before: "2026-12-02T00:00:00Z" });
+  assert.equal(first.messages.length, 30);
+  assert.equal(first.messages[0].subject, "发票 AbC 33");
+  assert.equal(first.messages.at(-1).subject, "发票 AbC 4");
+  assert.ok(first.messages[0].reference);
+  assert.equal(queries[1].since.toISOString(), "2026-12-01T10:00:00.000Z");
+  assert.equal(queries[1].before.toISOString(), "2026-12-03T00:00:00.000Z");
+  const second = await operations.search("bot", { cursor: first.next });
+  assert.deepEqual(second.messages.map(row => row.subject), ["发票 AbC 3", "发票 AbC 2", "发票 AbC 1"]);
+  assert.equal(second.next, undefined);
+  assert.equal(queries.length, 3);
+  assert.equal(queries[2].uid, "1:3");
+  await assert.rejects(operations.search("another", { cursor: first.next }), /MAIL_REFERENCE_EXPIRED/);
+  total = 335;
+  const sparse = await operations.search("bot", { connectionId: id, subject: "发票" });
+  assert.deepEqual(sparse.messages, []);
+  assert.ok(sparse.next);
+  const older = await operations.search("bot", { cursor: sparse.next });
+  assert.equal(older.messages[0].subject, "发票 AbC 35");
+  client.mailbox.uidValidity++;
+  await assert.rejects(operations.search("bot", { cursor: first.next }), /MAIL_REFERENCE_EXPIRED/);
+});
+
+test("IMAP empty searches and transport failures never trigger a broader search", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bot-imap-empty-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const account = { id: randomUUID(), generation: "one", secret: { imap: {} }, folders: [{ id: "INBOX", inbox: true }] };
+  const input = { connectionId: account.id, from: "billing@example.com" };
+  const client = { mailbox: { uidValidity: 3 }, getMailboxLock: async () => ({ release() {} }),
+    search: async query => { assert.equal(query.from, input.from); return []; } };
+  const operations = createMailOperations(root, { get: async () => account, require: async () => account },
+    { use: (_, __, fn) => fn(client) }, new AbortController().signal);
+  assert.deepEqual((await operations.search("bot", input)).messages, []);
+  client.search = async query => { assert.equal(query.from, input.from); throw new Error("ECONNRESET"); };
+  await assert.rejects(operations.search("bot", input), /ECONNRESET/);
+  client.search = async () => undefined;
+  await assert.rejects(operations.search("bot", input), /MAIL_CONNECTION_FAILED/);
+  client.search = async () => false;
+  await assert.rejects(operations.search("bot", input), /MAIL_SEARCH_REJECTED/);
+});

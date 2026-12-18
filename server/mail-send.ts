@@ -61,9 +61,9 @@ export function createMailSend(root: string, connections: MailConnections,
   async function discard(value: Delivery) {
     if (value.files) await rm(copyPath(value), { force: true }).catch(() => undefined);
   }
-  async function invalidate(value: Delivery) {
+  async function invalidate(value: Delivery, code = defaultChangedCode) {
     value.status = "invalidated";
-    value.errorCode = expired(value) ? "MAIL_ATTACHMENT_EXPIRED" : defaultChangedCode;
+    value.errorCode = expired(value) ? "MAIL_ATTACHMENT_EXPIRED" : code;
     await discard(value);
     return visible(value);
   }
@@ -167,10 +167,10 @@ export function createMailSend(root: string, connections: MailConnections,
       }
       const recipients = value.recipients;
       const connection = await allowed(value);
-      const attachments = await copies(value);
       if (signal.aborted) throw new Error("MAIL_SEND_NOT_AUTHORIZED");
       if ("imap" in connection.secret) {
         if (!connection.secret.smtp) throw new Error("MAIL_SEND_NOT_AUTHORIZED");
+        const attachments = await copies(value);
         const transport = mailTransport(connection.secret.smtp);
         try {
           began = true;
@@ -187,6 +187,7 @@ export function createMailSend(root: string, connections: MailConnections,
       } else {
         const access = await connections.access(value.botId, connection.id, true);
         await allowed(value);
+        const attachments = await copies(value);
         if (signal.aborted) throw new Error("MAIL_SEND_NOT_AUTHORIZED");
         began = true;
         await graphRequest(graphRoot + "/me/sendMail", access, {
@@ -304,6 +305,7 @@ export function createMailSend(root: string, connections: MailConnections,
         botId, scope, reviewAgentId, defaultMailboxId ?? null, recipients, body, ...(files ? [files] : []),
         ...(defaultMailboxRevision || suggestedSenderId ? [defaultMailboxRevision, suggestedSenderId] : []),
       ])).digest("hex");
+      let staged: Delivery | undefined;
       const delivery = await mutate(async (state) => {
         const existing = key && state.deliveries.find((item) => item.key === key);
         if (existing) return visible(existing);
@@ -324,10 +326,14 @@ export function createMailSend(root: string, connections: MailConnections,
         if (files) {
           checkSize(value, true);
           await mkdir(directory, { recursive: true, mode: 0o700 });
+          staged = value;
           await writeFile(copyPath(value), Buffer.concat(proposal.attachments!.map(file => file.content)), { mode: 0o600, flag: "wx", flush: true });
         }
         state.deliveries.push(value);
         return visible(value);
+      }).catch(async error => {
+        if (staged) await discard(staged);
+        throw error;
       });
       return { ...deliveryResult(delivery!), needsSender: !delivery!.from };
     },
@@ -377,7 +383,10 @@ export function createMailSend(root: string, connections: MailConnections,
           if (value.revision !== revision || !value.connectionId) throw new Error("MAIL_SEND_REVIEW_REQUIRED");
           try { await allowed(value); await copies(value); }
           catch (error) {
-            if (mailError(error) === defaultChangedCode || await invalid(value)) return invalidate(value);
+            const code = mailError(error);
+            if (code === defaultChangedCode || await invalid(value)) return invalidate(value);
+            if (value.files && ["MAIL_ATTACHMENT_INCOMPLETE", "MAIL_CONNECTION_CHANGED", "MAIL_CONNECTION_NOT_FOUND",
+              "MAIL_FOLDER_NOT_FOUND", "MAIL_SEND_NOT_AUTHORIZED"].includes(code)) return invalidate(value, code);
             throw error;
           }
           value.confirmedRevision = value.revision;

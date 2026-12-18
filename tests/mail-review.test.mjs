@@ -27,7 +27,7 @@ test("chat, schedule and event sends require review unless the host configured t
     fetchAgent: async ({ agentId }) => ({ agent: { id: agentId, background: true, status: "running",
       metadata: { [EVENT_RUN_KEY]: agentId }, pendingPermissions: [] } }),
     scheduleInspect: async ({ id }) => {
-      assert.equal(id, scheduleId);
+      if (id !== scheduleId) return { error: "missing" };
       return { schedule: { target: { type: "new-agent", config: { cwd: bots } },
         runs: [{ id: runId, status: "running", agentId: runningAgent, workspaceId: scheduleSpace }] } };
     },
@@ -103,12 +103,14 @@ test("chat, schedule and event sends require review unless the host configured t
     addHook: (name, fn) => hooks.set(name, fn),
     handle: (schema, fn) => handlers.set(schema.name, (input, context) => fn(schema.input.parse(input), context)),
   });
+  const uploads = [];
+  let offline = false;
   const paseo = { agents: { ref: (id) => ({
     id, refresh: async () => null,
     setMetadata: async () => {},
     timeline: {
-      append: async (item) => { cards.push({ id, item }); },
-      refetch: async () => ({ entries: [], hasOlder: false }),
+      append: async (item) => { if (offline) throw new Error("offline"); cards.push({ id, item }); },
+      refetch: async () => ({ entries: id === chatId && uploads.length ? [{ item: { type: "user_message", images: uploads } }] : [], hasOlder: false }),
     },
   }) } };
   const call = (input) => handlers.get("assistants")({ id: botId, ...input }, { paseo });
@@ -216,6 +218,35 @@ test("chat, schedule and event sends require review unless the host configured t
   const drafts = [(await chat({ ...request, attachments: [{ path: "note.txt" }] })).structuredContent];
   await writeFile(join(store.workspace(botId), "note.txt"), "Changed");
 
+  await t.test("a verified chat image can be chosen by unique name in that chat only", async () => {
+    await writeFile(join(home, "scan"), "demo");
+    uploads.push({ id: randomUUID(), fileName: "scan.jpg", path: join(home, "scan"), mimeType: "image/jpeg", size: 4 });
+    const fileRequest = { ...request, attachments: [{ uploadName: "scan.jpg" }] };
+    assert.equal((await workspaceMail("mail_send", fileRequest)).isError, true);
+    const response = await chat(fileRequest);
+    assert.equal(response.isError, undefined, response.text);
+    const id = response.structuredContent.operationId;
+    assert.deepEqual((await preview(id)).delivery.attachments, [{ name: "scan.jpg", source: "upload", size: 4 }]);
+    await review(id, { action: "cancel" });
+    uploads.push({ ...uploads[0], id: randomUUID() });
+    assert.match((await chat(fileRequest)).text, /AMBIGUOUS/);
+  });
+  await t.test("refresh restores a file review interrupted before card publication", async () => {
+    offline = true;
+    const response = await chat({ ...request, attachments: [{ path: "note.txt" }] });
+    offline = false;
+    assert.equal(response.isError, true);
+    const count = cards.length;
+    await sendTool(agentRequest(chatId, store.workspace(botId), chatSpace, { reason: "refresh", background: false }));
+    for (let attempt = 0; attempt < 20 && cards.length === count; attempt++) await delay(10);
+    assert.equal(cards.length, count + 1);
+    await review(cards.at(-1).item.id, { action: "cancel" });
+  });
+  const orphan = await sendTool(agentRequest(randomUUID(), bots, randomUUID(), { background: true,
+    labels: { "paseo.schedule-id": randomUUID(), "paseo.schedule-run": randomUUID() } }));
+  await t.test("unverified schedule cannot read across Bot workspaces", async () => {
+    assert.match((await orphan({ ...request, attachments: [{ path: "primary/workspace/note.txt" }] })).text, /MAIL_ATTACHMENT_PATH/);
+  });
   const scheduledRequest = agentRequest(scheduleAgent, bots, scheduleSpace, { reason: "create", background: true,
     labels: { "paseo.schedule-id": scheduleId, "paseo.schedule-run": runId } });
   const scheduled = await sendTool(scheduledRequest);
@@ -249,6 +280,14 @@ test("chat, schedule and event sends require review unless the host configured t
   const incoming = await sendTool(eventChat);
   const current = await eventChat.tools.find(tool => tool.name === "mail_read_current").execute({},
     { agent: { ...eventChat, id: run.id }, paseo });
+  await t.test("a moved message still has its captured event body", async () => {
+    message.parentFolderId = "other";
+    const moved = await eventChat.tools.find(tool => tool.name === "mail_read_current").execute({},
+      { agent: { ...eventChat, id: run.id }, paseo });
+    message.parentFolderId = "inbox";
+    assert.equal(moved.structuredContent?.bodyText, "Synthetic incoming mail");
+    assert.equal(moved.structuredContent.attachmentError, "MAIL_REFERENCE_EXPIRED");
+  });
   const file = current.structuredContent.attachments[0];
   assert.equal(file.name, "report.pdf");
   drafts.push((await incoming({ draft: {}, attachments: [{ reference: file.reference }] })).structuredContent);

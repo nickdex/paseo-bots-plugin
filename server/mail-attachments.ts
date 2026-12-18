@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { z } from "zod";
 import { graphPage, graphRequest } from "./mail-graph.ts";
@@ -31,18 +31,21 @@ export async function readBytes(stream: AsyncIterable<Uint8Array>, limit: number
   return Buffer.concat(chunks, size);
 }
 
-export async function workspaceAttachment(cwd: string, path: string, limit: number): Promise<MailFile> {
+export async function workspaceAttachment(cwd: string, path: string, limit: number, privateRoot?: string): Promise<MailFile> {
   if (!isAbsolute(cwd) || !path || /^[a-z]+:\/\//i.test(path)) throw new Error("MAIL_ATTACHMENT_PATH");
+  if (!(await lstat(cwd).catch(() => null))?.isDirectory()) throw new Error("MAIL_ATTACHMENT_PATH");
   const root = await realpath(cwd);
   const file = resolve(root, path);
   const local = relative(root, file);
+  if (privateRoot && file.startsWith(privateRoot + sep)) throw new Error("MAIL_ATTACHMENT_PATH");
   if (!local || local === ".." || local.startsWith(".." + sep) || isAbsolute(local) ||
       await realpath(file).catch(() => null) !== file) throw new Error("MAIL_ATTACHMENT_PATH");
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     .catch(() => { throw new Error("MAIL_ATTACHMENT_PATH"); });
   try {
     const info = await handle.stat();
-    if (!info.isFile() || await realpath(file) !== file) throw new Error("MAIL_ATTACHMENT_PATH");
+    const current = await lstat(file);
+    if (!info.isFile() || current.ino !== info.ino || current.dev !== info.dev || await realpath(file) !== file) throw new Error("MAIL_ATTACHMENT_PATH");
     if (info.size > limit) throw new Error("MAIL_ATTACHMENT_LIMIT");
     const content = await readBytes(handle.createReadStream({ autoClose: false }), limit, info.size);
     return { name: filename(file), source: "workspace", content };

@@ -12,7 +12,7 @@ import { createKeyedSerialQueue } from "./serial-queue.ts";
 import { mailError, mailReviewExempt, type MailConnections, type StoredMailConnection } from "./mail-connections.ts";
 import type { createMailPool } from "./mail-pool.ts";
 import { graphAttachments, MiB, readBytes, type FilePart, type MailFile } from "./mail-attachments.ts";
-import { imapAttachments, imapBody, imapHeader, imapHeaderFields } from "./mail-imap.ts";
+import { imapAttachments, imapFile, imapBody, imapHeader, imapHeaderFields } from "./mail-imap.ts";
 import { asMailHeader, graphBody, GraphError, graphFields, graphHeader, graphPage, graphRequest, graphRoot } from "./mail-graph.ts";
 
 const graphMessage = graphHeader.extend({ isRead: z.boolean().optional(), parentFolderId: z.string().optional() });
@@ -217,8 +217,8 @@ export function createMailOperations(root: string, connections: MailConnections,
 
   async function listFiles(ref: Reference, agentId: string, capability: "event" | "read", parts: FilePart[]) {
     const { generation } = await checked(ref.botId, ref.connectionId, ref.folder, capability);
-    return Promise.all(parts.map(async ({ id, unsupported, ...file }) => ({
-      ...file, ...(unsupported ? { unsupported: true } : {
+    return Promise.all(parts.map(async ({ id, unsupported, name, type, size }) => ({
+      name, type, size: size ?? null, ...(unsupported ? { unsupported: true } : {
         reference: await seal({ ref, agentId, capability, generation, part: id }),
       }),
     })));
@@ -249,7 +249,7 @@ export function createMailOperations(root: string, connections: MailConnections,
       if ((await checked(botId, connectionId, folder, capability)).generation !== generation) return fail("MAIL_CONNECTION_CHANGED");
     };
     await validate();
-    const selectPart = (parts: FilePart[]) => {
+    const selectPart = <T extends FilePart>(parts: T[]) => {
       const part = parts.find(item => !item.unsupported && item.id === file.part);
       if (!part) return fail("MAIL_REFERENCE_EXPIRED");
       if (part.size !== undefined && part.size > limit) return fail("MAIL_ATTACHMENT_LIMIT");
@@ -261,9 +261,7 @@ export function createMailOperations(root: string, connections: MailConnections,
       const message = await client.fetchOne(String(target.uid), imapHeaderFields, { uid: true });
       if (!message) return fail("MAIL_REFERENCE_EXPIRED");
       const part = selectPart(imapAttachments(message.bodyStructure));
-      const { content } = await client.download(String(target.uid), part.id, { uid: true, maxBytes: limit + 1, decodeText: false });
-      if (!content) return fail("MAIL_ATTACHMENT_INCOMPLETE");
-      const bytes = await readBytes(content, limit, part.size);
+      const bytes = await imapFile(client, target.uid, part, limit);
       await validate();
       return { name: part.name, content: bytes, source: "mail", origin };
     });

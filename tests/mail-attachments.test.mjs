@@ -111,7 +111,10 @@ test("Graph size limits leave the sender editable and expired, cancelled and cor
   const changed = await prepare(2097152);
   const ready = await changed.select();
   await writeFile(changed.path, Buffer.alloc(2097152, 1));
-  await assert.rejects(sender.resolve(...changed.args, true, ready.revision), /INCOMPLETE/);
+  const rejected = await sender.resolve(...changed.args, true, ready.revision);
+  assert.equal(rejected.status, "invalidated");
+  assert.equal(rejected.errorCode, "MAIL_ATTACHMENT_INCOMPLETE");
+  await assert.rejects(readFile(changed.path), { code: "ENOENT" });
   const stale = await prepare(1);
   const before = await stale.select();
   const now = Date.now();
@@ -131,4 +134,56 @@ test("restart removes abandoned copies without losing a pending draft", async (t
   const sender = createMailSend(root, connections, async () => true, signal);
   await sender.tick();
   await assert.rejects(readFile(orphan), { code: "ENOENT" });
+});
+
+test("IMAP transfer encoding preserves bytes and rejects truncated MIME sections", async (t) => {
+  const { root, connections, connection, signal } = await fixture(t);
+  const part = { part: "2", type: "application/pdf", disposition: "attachment", encoding: "base64", size: 8 };
+  const message = { uid: 7, bodyStructure: part };
+  let raw = Buffer.from("AAH+/w==");
+  const client = { mailbox: { uidValidity: 123 }, getMailboxLock: async () => ({ release() {} }),
+    search: async () => [7], fetchAll: async () => [message],
+    fetchOne: async (_, query) => query.bodyParts ? { uid: 7, bodyParts: new Map([["2", raw]]) } : message };
+  const mail = createMailOperations(root, connections, { use: (_, __, fn) => fn(client) }, signal);
+  const [row] = (await mail.search("bot", { connectionId: connection.id })).messages;
+  const { attachments } = await mail.read("bot", row.reference, "chat");
+  assert.equal(attachments[0].size, null);
+  const load = () => mail.attachment("bot", "chat", attachments[0].reference);
+  assert.deepEqual((await load()).content, Buffer.from([0, 1, 254, 255]));
+  raw = Buffer.from("AAH+");
+  await assert.rejects(load(), /INCOMPLETE/);
+  part.encoding = "quoted-printable";
+  raw = Buffer.from("=FF=A1ab");
+  assert.deepEqual((await load()).content, Buffer.from([255, 161, 97, 98]));
+});
+
+test("a substituted workspace root cannot be used to read another directory", async (t) => {
+  const { root } = await fixture(t);
+  const { workspaceAttachment } = await import("../server/mail-attachments.ts");
+  await writeFile(join(root, "data"), "abc");
+  await symlink(root, join(root, "redirect"));
+  await assert.rejects(workspaceAttachment(join(root, "redirect"), "data", 3), /MAIL_ATTACHMENT_PATH/);
+});
+
+test("Graph checks incoming attachment permissions after refreshing the sender token", async (t) => {
+  const { root, connections, connection, signal } = await fixture(t);
+  const origin = { connectionId: randomUUID(), generation: "one", folder: "INBOX", capability: "read" };
+  connection.secret = { token: { send: true, expires: Date.now() + 600000 } };
+  let revoked = false, sent = false;
+  connections.require = async (_, id) => {
+    if (id === origin.connectionId && revoked) throw new Error("MAIL_CONNECTION_NOT_FOUND");
+    return connection;
+  };
+  connections.access = async () => { revoked = true; return "token"; };
+  t.mock.method(globalThis, "fetch", async () => { sent = true; return new Response(null, { status: 202 }); });
+  const sender = createMailSend(root, connections, async () => true, signal);
+  const draft = await sender.prepare("bot", { agentId: "a", kind: "chat" }, {
+    reviewAgentId: "a", recipients: ["test@example.com"], defaultMailboxId: connection.id,
+    attachments: [{ origin, name: "doc.pdf", source: "mail", content: Buffer.from("abc") }],
+  }, { subject: "Report", bodyText: "" });
+  const args = ["bot", "a", draft.operationId];
+  await sender.resolve(...args, true, (await sender.get(...args)).revision);
+  await sender.tick();
+  assert.equal(sent, false);
+  assert.equal((await sender.get(...args)).errorCode, "MAIL_CONNECTION_NOT_FOUND");
 });

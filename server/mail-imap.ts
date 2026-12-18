@@ -1,4 +1,5 @@
-import { filename, type FilePart } from "./mail-attachments.ts";
+import { decode as decodeQuotedPrintable } from "libqp";
+import { filename, readBytes, type FilePart } from "./mail-attachments.ts";
 import { ImapFlow, type FetchMessageObject, type MessageStructureObject } from "imapflow";
 import type { MailEndpoint, MailHeader } from "../shared/mail.ts";
 import { bodyLimit, visibleMailText } from "./mail-content.ts";
@@ -90,13 +91,32 @@ export async function imapBody(client: ImapFlow, message: FetchMessageObject) {
   return { bodyText: bodyText.slice(0, bodyLimit), truncated: truncated || bodyText.length > bodyLimit };
 }
 
-export function imapAttachments(part?: MessageStructureObject): FilePart[] {
+type ImapPart = FilePart & { encoding?: string; encodedSize?: number };
+
+export function imapAttachments(part?: MessageStructureObject): ImapPart[] {
   if (!part) return [];
   const unsupported = part.type === "message/rfc822" || part.type === "multipart/encrypted";
   if (isAttachment(part) || unsupported) {
     const encoded = ["base64", "quoted-printable"].includes(part.encoding?.toLowerCase() ?? "");
     return [{ id: part.part || "1", name: filename(part.dispositionParameters?.filename || part.parameters?.name || ""),
-      type: part.type, size: encoded ? undefined : part.size, unsupported }];
+      type: part.type, size: encoded ? undefined : part.size, encoding: part.encoding?.toLowerCase(), encodedSize: part.size, unsupported }];
   }
   return part.childNodes?.flatMap(imapAttachments) ?? [];
+}
+
+export async function imapFile(client: ImapFlow, uid: number, part: ImapPart, limit: number) {
+  if (part.encoding === "base64" || part.encoding === "quoted-printable") {
+    // BODYSTRUCTURE counts wire octets. Verify them before transfer decoding.
+    const maxLength = 4 * limit + 1024;
+    if (part.encodedSize !== undefined && part.encodedSize > maxLength) throw new Error("MAIL_ATTACHMENT_LIMIT");
+    const message = await client.fetchOne(String(uid), { bodyParts: [{ key: part.id, start: 0, maxLength }] }, { uid: true, binary: false });
+    const raw = message && message.uid === uid && message.bodyParts?.get(part.id);
+    if (!raw || raw.length !== part.encodedSize) throw new Error("MAIL_ATTACHMENT_INCOMPLETE");
+    const bytes = part.encoding === "base64" ? Buffer.from(raw.toString("ascii"), "base64") : decodeQuotedPrintable(raw);
+    if (bytes.length > limit) throw new Error("MAIL_ATTACHMENT_LIMIT");
+    return bytes;
+  }
+  const { content } = await client.download(String(uid), part.id, { uid: true, maxBytes: limit + 1, decodeText: false });
+  if (!content) throw new Error("MAIL_ATTACHMENT_INCOMPLETE");
+  return readBytes(content, limit, part.size);
 }

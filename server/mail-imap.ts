@@ -1,3 +1,4 @@
+import { filename, type FilePart } from "./mail-attachments.ts";
 import { ImapFlow, type FetchMessageObject, type MessageStructureObject } from "imapflow";
 import type { MailEndpoint, MailHeader } from "../shared/mail.ts";
 import { bodyLimit, visibleMailText } from "./mail-content.ts";
@@ -87,4 +88,15 @@ export async function imapBody(client: ImapFlow, message: FetchMessageObject) {
     bodyText += (bodyText ? "\n" : "") + text;
   }
   return { bodyText: bodyText.slice(0, bodyLimit), truncated: truncated || bodyText.length > bodyLimit };
+}
+
+export function imapAttachments(part?: MessageStructureObject): FilePart[] {
+  if (!part) return [];
+  const unsupported = part.type === "message/rfc822" || part.type === "multipart/encrypted";
+  if (isAttachment(part) || unsupported) {
+    const encoded = ["base64", "quoted-printable"].includes(part.encoding?.toLowerCase() ?? "");
+    return [{ id: part.part || "1", name: filename(part.dispositionParameters?.filename || part.parameters?.name || ""),
+      type: part.type, size: encoded ? undefined : part.size, unsupported }];
+  }
+  return part.childNodes?.flatMap(imapAttachments) ?? [];
 }

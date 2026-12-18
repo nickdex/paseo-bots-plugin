@@ -181,6 +181,7 @@ const errorKeys = {
   MCP_HOST_ENV_MISSING: "mcpHostEnvMissing", MCP_LOOPBACK_PROXY: "mcpLoopbackProxy",
   MCP_CONFLICT: "mcpConflict", MCP_CWD_UNVERIFIED: "mcpUnverifiedChat", MCP_OPEN_FAILED: "mcpOpenFailed",
   MCP_REOPEN_FAILED: "mcpReopenFailed", MCP_PROVIDER_UNSUPPORTED: "mcpUnsupported",
+  MAIL_ATTACHMENT_GRAPH_LIMIT: "mailFileGraphLimit", MAIL_ATTACHMENT_EXPIRED: "mailFileExpired", MAIL_ATTACHMENT_INCOMPLETE: "mailFileIncomplete",
   MAIL_REFERENCE_EXPIRED: "mailReferenceExpired", MAIL_WRITE_AUTH_REQUIRED: "mailWriteAuth",
   MAIL_TRASH_UNAVAILABLE: "mailTrashUnavailable", MAIL_SINGLE_FOLDER_REQUIRED: "mailSingleFolder",
   MAIL_CONNECTION_NOT_FOUND: "mailAccountUnavailable", MAIL_PERMISSION_DENIED: "mailAccessDenied",

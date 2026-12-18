@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { digest, MiB, type MailFile } from "./mail-attachments.ts";
 import { join } from "node:path";
 import { mailRecipients, type MailDelivery, type MailSendAction, type MailSnapshot, type MailReviewAction } from "../shared/mail.ts";
 import { GraphError, graphRequest, graphRoot } from "./mail-graph.ts";
@@ -13,16 +15,19 @@ export type SendScope =
 type Delivery = Omit<MailDelivery, "status" | "recipients" | "revision"> & {
   status: MailDelivery["status"] | "sending"; botId: string; scope: SendScope;
   reviewAgentId?: string; defaultMailboxId?: string | null; defaultMailboxRevision?: string; connectionId?: string; generation?: string; sendGrants?: string[];
+  files?: (Omit<MailFile, "content"> & { size: number; hash: string })[];
+  expiresAt?: number;
   key?: string; retryAt?: number; attempts?: number; cardPublished?: boolean; exemptionRevision?: string;
   recipient?: string; recipients?: string[]; revision?: string; confirmedRevision?: string;
 };
 type State = { actions: Record<string, MailSendAction[]>; deliveries: Delivery[] };
 export type SendDraft = { subject: string; bodyText: string } | { note?: string };
 type SendProposal = {
+  attachments?: MailFile[];
   recipients: string[]; reviewAgentId: string; defaultMailboxId?: string | null; defaultMailboxRevision?: string; suggestedSenderId?: string;
 };
-function visible({ operationId, from, alias, recipient, recipients, subject, bodyText, status, errorCode, revision, accepted, suggestedSenderId }: Delivery): MailDelivery {
-  return { operationId, from, alias, recipients: recipients ?? [recipient!], subject, bodyText,
+function visible({ files, operationId, from, alias, recipient, recipients, subject, bodyText, status, errorCode, revision, accepted, suggestedSenderId }: Delivery): MailDelivery {
+  return { attachments: files?.map(({ name, size, source }) => ({ name, size, source })), operationId, from, alias, recipients: recipients ?? [recipient!], subject, bodyText,
     status: status === "sending" ? "queued" : errorCode === "MAIL_DRAFT_CANCELLED" ? "cancelled" : status, errorCode, revision: revision ?? "", accepted, suggestedSenderId };
 }
 function deliveryResult(delivery: MailDelivery) {
@@ -45,16 +50,50 @@ function compose(draft: SendDraft, snapshot?: MailSnapshot) {
 
 type DefaultSnapshot = Pick<Delivery, "botId" | "defaultMailboxId" | "defaultMailboxRevision">;
 const defaultChangedCode = "MAIL_DEFAULT_CHANGED";
-function invalidateDefault(value: Delivery) {
-  value.status = "invalidated";
-  value.errorCode = defaultChangedCode;
-  return visible(value);
-}
 
 export function createMailSend(root: string, connections: MailConnections,
   active: (value: Pick<Delivery, "botId" | "scope" | "reviewAgentId">) => Promise<boolean>, signal: AbortSignal,
   defaultChanged: (value: DefaultSnapshot) => Promise<boolean> = async () => false) {
   const file = join(root, "mail", "delivery.json");
+  const directory = join(root, "mail", "outbox");
+  const copyPath = (value: Delivery) => join(directory, value.operationId);
+  const expired = (value: Delivery) => value.expiresAt !== undefined && value.expiresAt <= Date.now();
+  async function discard(value: Delivery) {
+    if (value.files) await rm(copyPath(value), { force: true }).catch(() => undefined);
+  }
+  async function invalidate(value: Delivery) {
+    value.status = "invalidated";
+    value.errorCode = expired(value) ? "MAIL_ATTACHMENT_EXPIRED" : defaultChangedCode;
+    await discard(value);
+    return visible(value);
+  }
+  async function invalid(value: Delivery) {
+    return expired(value) || await defaultChanged(value);
+  }
+  function checkSize(value: Delivery, smtp: boolean) {
+    const files = value.files ?? [];
+    if (files.length > 10 || files.reduce((sum, file) => sum + file.size, 0) > (smtp ? 18 : 2) * MiB)
+      throw new Error(smtp ? "MAIL_ATTACHMENT_LIMIT" : "MAIL_ATTACHMENT_GRAPH_LIMIT");
+  }
+  async function copies(value: Delivery) {
+    if (!value.files) return;
+    if (expired(value)) throw new Error("MAIL_ATTACHMENT_EXPIRED");
+    const bytes = await readFile(copyPath(value)).catch(() => { throw new Error("MAIL_ATTACHMENT_INCOMPLETE"); });
+    let offset = 0;
+    const attachments = [];
+    for (const { name, size, hash, origin } of value.files) {
+      if (origin) {
+        const source = await connections.require(value.botId, origin.connectionId, origin.capability, origin.folder);
+        if (source.status !== "ready" || source.generation !== origin.generation) throw new Error("MAIL_CONNECTION_CHANGED");
+      }
+      const content = bytes.subarray(offset, offset + size);
+      if (content.length !== size || digest(content) !== hash) throw new Error("MAIL_ATTACHMENT_INCOMPLETE");
+      attachments.push({ filename: name, content });
+      offset += size;
+    }
+    if (offset !== bytes.length) throw new Error("MAIL_ATTACHMENT_INCOMPLETE");
+    return attachments;
+  }
   const process = createSerialQueue();
   const publish = createKeyedSerialQueue<string>();
   const { read, mutate } = createJsonStore<State>(file, () => ({ actions: {}, deliveries: [] }));
@@ -66,6 +105,7 @@ export function createMailSend(root: string, connections: MailConnections,
   }
   async function bind(value: Delivery, id: string) {
     const connection = await account(value.botId, id);
+    checkSize(value, "imap" in connection.secret);
     Object.assign(value, {
       connectionId: id, generation: connection.sendGeneration, from: connection.address, alias: connection.alias,
       revision: randomUUID(),
@@ -73,7 +113,7 @@ export function createMailSend(root: string, connections: MailConnections,
     return connection;
   }
   function queueIfExempt(value: Delivery, connection: Awaited<ReturnType<typeof account>>) {
-    if (!mailReviewExempt(connection, value.botId, reviewAction[value.scope.kind])) return;
+    if (value.files || !mailReviewExempt(connection, value.botId, reviewAction[value.scope.kind])) return;
     value.exemptionRevision = connection.generation;
     value.confirmedRevision = value.revision;
     value.status = "queued";
@@ -86,11 +126,12 @@ export function createMailSend(root: string, connections: MailConnections,
       throw new Error("MAIL_SEND_NOT_AUTHORIZED");
     }
     if (await defaultChanged(value)) throw new Error(defaultChangedCode);
+    if (value.files && value.exemptionRevision) throw new Error("MAIL_SEND_REVIEW_REQUIRED");
     if (value.exemptionRevision && (connection.generation !== value.exemptionRevision ||
         !mailReviewExempt(connection, value.botId, reviewAction[value.scope.kind]))) throw new Error("MAIL_EXEMPTION_CHANGED");
     return connection;
   }
-  const recovered = mutate((state) => {
+  const recovered = mutate(async (state) => {
     let changed = false;
     for (const entry of state.deliveries) {
       if (entry.status === "sending" || entry.status === "queued" && !entry.confirmedRevision && entry.attempts) {
@@ -101,6 +142,15 @@ export function createMailSend(root: string, connections: MailConnections,
         entry.errorCode = "MAIL_SEND_REVIEW_REQUIRED";
       } else continue;
       changed = true;
+    }
+    const pending = new Set(state.deliveries.filter(item => item.files &&
+      (item.status === "awaiting_confirmation" || item.status === "queued")).map(item => item.operationId));
+    const stored = await readdir(directory).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return [];
+    });
+    for (const id of stored) {
+      if (!pending.has(id) && /^[a-f0-9-]{36}$/.test(id)) await rm(join(directory, id), { force: true }).catch(() => undefined);
     }
     return changed || undefined;
   });
@@ -117,6 +167,7 @@ export function createMailSend(root: string, connections: MailConnections,
       }
       const recipients = value.recipients;
       const connection = await allowed(value);
+      const attachments = await copies(value);
       if (signal.aborted) throw new Error("MAIL_SEND_NOT_AUTHORIZED");
       if ("imap" in connection.secret) {
         if (!connection.secret.smtp) throw new Error("MAIL_SEND_NOT_AUTHORIZED");
@@ -124,7 +175,7 @@ export function createMailSend(root: string, connections: MailConnections,
         try {
           began = true;
           const result = await transport.sendMail({
-            from: connection.address, to: recipients, subject: value.subject, text: value.bodyText,
+            from: connection.address, to: recipients, subject: value.subject, text: value.bodyText, attachments,
             envelope: { from: connection.address, to: recipients },
             messageId: "<" + value.operationId + "@paseo.local>",
           });
@@ -141,6 +192,9 @@ export function createMailSend(root: string, connections: MailConnections,
         await graphRequest(graphRoot + "/me/sendMail", access, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message: { subject: value.subject, body: { contentType: "Text", content: value.bodyText },
+            attachments: attachments?.map(({ filename, content }) => ({
+              "@odata.type": "#microsoft.graph.fileAttachment", name: filename, contentBytes: content.toString("base64"),
+            })),
             toRecipients: recipients.map((address) => ({ emailAddress: { address } })) } }),
         });
       }
@@ -177,12 +231,17 @@ export function createMailSend(root: string, connections: MailConnections,
       }
       return true;
     });
+    if (status !== "queued" && status !== "awaiting_confirmation") await discard(value);
   }
 
   async function tick() {
     await recovered;
     return process(async () => {
-      const pending = (await read()).deliveries.filter(({ status, retryAt }) => status === "queued" && (!retryAt || retryAt <= Date.now()));
+      const deliveries = (await read()).deliveries;
+      for (const value of deliveries) {
+        if (value.status === "awaiting_confirmation" && value.files && expired(value)) await preview(value);
+      }
+      const pending = deliveries.filter(({ status, retryAt }) => status === "queued" && (!retryAt || retryAt <= Date.now()));
       for (const item of pending) {
         if (signal.aborted) return;
         const operation = await mutate((state) => {
@@ -198,7 +257,12 @@ export function createMailSend(root: string, connections: MailConnections,
   }
 
   async function preview(value: Delivery) {
-    return value.status === "awaiting_confirmation" && await defaultChanged(value) ? invalidateDefault(value) : visible(value);
+    if (value.status !== "awaiting_confirmation" || !await invalid(value)) return visible(value);
+    const result = await mutate(async (state) => {
+      const entry = state.deliveries.find(item => item.operationId === value.operationId)!;
+      return entry.status === "awaiting_confirmation" ? invalidate(entry) : visible(entry);
+    });
+    return result!;
   }
 
   function find(state: State, botId: string, agentId: string, id: string) {
@@ -234,23 +298,34 @@ export function createMailSend(root: string, connections: MailConnections,
       if (!parsed.success) throw new Error("MAIL_SEND_RECIPIENT_REQUIRED");
       const recipients = [...new Set(parsed.data)];
       const body = compose(draft, snapshot);
+      const files = proposal.attachments?.length ? proposal.attachments.map(({ content, ...info }) =>
+        ({ ...info, size: content.length, hash: digest(content) })) : undefined;
       const key = scope.kind === "chat" ? undefined : createHash("sha256").update(JSON.stringify([
-        botId, scope, reviewAgentId, defaultMailboxId ?? null, recipients, body,
+        botId, scope, reviewAgentId, defaultMailboxId ?? null, recipients, body, ...(files ? [files] : []),
         ...(defaultMailboxRevision || suggestedSenderId ? [defaultMailboxRevision, suggestedSenderId] : []),
       ])).digest("hex");
       const delivery = await mutate(async (state) => {
         const existing = key && state.deliveries.find((item) => item.key === key);
         if (existing) return visible(existing);
         const value: Delivery = {
-          ...body, recipients, reviewAgentId, defaultMailboxId, defaultMailboxRevision, suggestedSenderId,
+          ...body, files, expiresAt: files && Date.now() + 7 * 86_400_000, recipients, reviewAgentId, defaultMailboxId, defaultMailboxRevision, suggestedSenderId,
           operationId: randomUUID(), botId, scope, key,
           status: "awaiting_confirmation", revision: randomUUID(),
         };
         if (defaultMailboxId) {
-          try { queueIfExempt(value, await bind(value, defaultMailboxId)); } catch { throw new Error("MAIL_DEFAULT_UNAVAILABLE"); }
+          try { queueIfExempt(value, await bind(value, defaultMailboxId)); }
+          catch (error) {
+            if (mailError(error).startsWith("MAIL_ATTACHMENT_")) throw error;
+            throw new Error("MAIL_DEFAULT_UNAVAILABLE");
+          }
         }
         if (await defaultChanged(value)) throw new Error(defaultChangedCode);
         if (!await active(value)) throw new Error("MAIL_SEND_NOT_AUTHORIZED");
+        if (files) {
+          checkSize(value, true);
+          await mkdir(directory, { recursive: true, mode: 0o700 });
+          await writeFile(copyPath(value), Buffer.concat(proposal.attachments!.map(file => file.content)), { mode: 0o600, flag: "wx", flush: true });
+        }
         state.deliveries.push(value);
         return visible(value);
       });
@@ -262,6 +337,7 @@ export function createMailSend(root: string, connections: MailConnections,
     },
     async exemptSenders(botId: string, agentId: string, id: string, senders: string[]) {
       const value = find(await read(), botId, agentId, id);
+      if (value.files) return [];
       const available = await Promise.all(senders.map(async (connectionId) => {
         const connection = await account(botId, connectionId).catch(() => undefined);
         return connection && mailReviewExempt(connection, botId, reviewAction[value.scope.kind]) ? connectionId : undefined;
@@ -273,7 +349,7 @@ export function createMailSend(root: string, connections: MailConnections,
       return mutate(async (state) => {
         const value = find(state, botId, agentId, id);
         if (value.status !== "awaiting_confirmation") return visible(value);
-        if (await defaultChanged(value)) return invalidateDefault(value);
+        if (await invalid(value)) return invalidate(value);
         if (value.connectionId || value.revision !== revision) throw new Error("MAIL_SEND_REVIEW_REQUIRED");
         // A selection changes the reviewed snapshot and requires a new confirmation.
         const selected = { ...value, suggestedSenderId: undefined };
@@ -282,11 +358,11 @@ export function createMailSend(root: string, connections: MailConnections,
           if (sendIfExempt) queueIfExempt(selected, connection);
         }
         catch (error) {
-          if (await defaultChanged(value)) return invalidateDefault(value);
+          if (await invalid(value)) return invalidate(value);
           throw error;
         }
         if (!await active(value)) throw new Error("MAIL_SEND_NOT_AUTHORIZED");
-        if (await defaultChanged(value)) return invalidateDefault(value);
+        if (await invalid(value)) return invalidate(value);
         Object.assign(value, selected);
         return visible(value);
       });
@@ -296,18 +372,18 @@ export function createMailSend(root: string, connections: MailConnections,
       return mutate(async (state) => {
         const value = find(state, botId, agentId, id);
         if (value.status !== "awaiting_confirmation") return visible(value);
-        if (await defaultChanged(value)) return invalidateDefault(value);
+        if (await invalid(value)) return invalidate(value);
         if (confirm) {
           if (value.revision !== revision || !value.connectionId) throw new Error("MAIL_SEND_REVIEW_REQUIRED");
-          try { await allowed(value); }
+          try { await allowed(value); await copies(value); }
           catch (error) {
-            if (mailError(error) === defaultChangedCode || await defaultChanged(value)) return invalidateDefault(value);
+            if (mailError(error) === defaultChangedCode || await invalid(value)) return invalidate(value);
             throw error;
           }
           value.confirmedRevision = value.revision;
         }
         value.status = confirm ? "queued" : "cancelled";
-        if (!confirm) value.errorCode = "MAIL_DRAFT_CANCELLED";
+        if (!confirm) { value.errorCode = "MAIL_DRAFT_CANCELLED"; await discard(value); }
         return visible(value);
       });
     },

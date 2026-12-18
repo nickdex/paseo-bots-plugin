@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -56,7 +56,7 @@ test("chat, schedule and event sends require review unless the host configured t
   const connections = [connection(sender, "work@example.invalid", ["send"]), connection(other, "billing@example.invalid", ["event"])];
   await mkdir(join(root, "mail"), { recursive: true });
   await writeFile(join(root, "mail", "connections.json"), JSON.stringify(connections));
-  const message = { id: "message", subject: "Demo inbox message", isRead: false, parentFolderId: "inbox",
+  const message = { id: "message", hasAttachments: true, subject: "Demo inbox message", isRead: false, parentFolderId: "inbox",
     body: { content: "Demo message body", contentType: "text" } };
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url.origin, "https://graph.microsoft.com");
@@ -66,6 +66,11 @@ test("chat, schedule and event sends require review unless the host configured t
       return new Response(null, { status: 202 });
     }
     if (url.pathname === "/v1.0/me/mailFolders/inbox/messages") return Response.json({ value: [message] });
+    if (url.pathname.endsWith("/messages/message/attachments")) return Response.json({ value: [
+      { "@odata.type": "#microsoft.graph.fileAttachment", id: "file", name: "report.pdf", size: 3, contentType: "application/pdf" },
+      { "@odata.type": "#microsoft.graph.fileAttachment", id: "logo", name: "logo.png", isInline: true },
+    ] });
+    if (url.pathname.endsWith("/attachments/file/$value")) return new Response(new Uint8Array([255, 0, 1]));
     if (url.pathname.endsWith("/messages/message")) return Response.json(message);
     if (url.pathname.endsWith("/messages/message/move")) {
       moved.push(JSON.parse(init.body).destinationId);
@@ -123,7 +128,7 @@ test("chat, schedule and event sends require review unless the host configured t
     draft: { subject: "Fixture report", bodyText: "Synthetic content" } };
   const workspaceChat = agentRequest(randomUUID(), home, randomUUID(), { background: false });
   await hooks.get("agent.open.before")({ request: workspaceChat }, { paseo });
-  const mailboxTools = ["mail_mark_read", "mail_read", "mail_read_current", "mail_search", "mail_send", "mail_trash", "mailbox_manage"];
+  const mailboxTools = ["mail_download_attachment", "mail_mark_read", "mail_read", "mail_read_current", "mail_search", "mail_send", "mail_trash", "mailbox_manage"];
   for (const session of [workspaceChat, agentRequest(randomUUID(), store.workspace(botId), chatSpace),
     agentRequest(randomUUID(), home, randomUUID(), { background: true, labels: { "paseo.parent-agent-id": workspaceChat.agentId } })]) {
     if (session !== workspaceChat) await hooks.get("agent.open.before")({ request: session }, { paseo });
@@ -162,7 +167,11 @@ test("chat, schedule and event sends require review unless the host configured t
 
   const search = await workspaceMail("mail_search", { connectionId: sender });
   const [{ reference }] = JSON.parse(search.text).messages;
-  assert.equal(JSON.parse((await workspaceMail("mail_read", { reference })).text).bodyText, "Demo message body");
+  const read = JSON.parse((await workspaceMail("mail_read", { reference })).text);
+  assert.equal(read.bodyText, "Demo message body");
+  assert.deepEqual(read.attachments.map(a => a.name), ["report.pdf"]);
+  const saved = await workspaceMail("mail_download_attachment", { reference: read.attachments[0].reference });
+  assert.deepEqual(await readFile(JSON.parse(saved.text).path), Buffer.from([255, 0, 1]));
   const trash = JSON.parse((await workspaceMail("mail_trash", { reference })).text);
   assert.equal(trash.status, "pending");
   assert.deepEqual(moved, []);
@@ -202,7 +211,10 @@ test("chat, schedule and event sends require review unless the host configured t
   assert.equal(invalidSelection.errorCode, "MAIL_DEFAULT_CHANGED");
   assert.match((await chat({ ...request, connectionId: other })).text, /MAIL_DEFAULT_CONFLICT.*Work/);
   assert.match((await chat({ ...request, sender: "billing@example.invalid" })).text, /MAIL_DEFAULT_CONFLICT.*Work/);
-  const drafts = [(await chat(request)).structuredContent];
+  await mkdir(store.workspace(botId), { recursive: true });
+  await writeFile(join(store.workspace(botId), "note.txt"), "OK");
+  const drafts = [(await chat({ ...request, attachments: [{ path: "note.txt" }] })).structuredContent];
+  await writeFile(join(store.workspace(botId), "note.txt"), "Changed");
 
   const scheduledRequest = agentRequest(scheduleAgent, bots, scheduleSpace, { reason: "create", background: true,
     labels: { "paseo.schedule-id": scheduleId, "paseo.schedule-run": runId } });
@@ -225,16 +237,21 @@ test("chat, schedule and event sends require review unless the host configured t
   await events.change(botId, { action: "create_event_task", task: { trigger, prompt: "Draft a forward",
     agent: { provider: "codex", model: "fixture", modeId: "fixture" } } }, randomUUID(), cursor);
   const [subscription] = await events.mailSubscriptions();
-  await events.mailCommit(subscription, { ...cursor, syncedAt: Date.now() }, [{ key: "mail-1", snapshot: {
+  await events.mailCommit(subscription, { ...cursor, syncedAt: Date.now() }, [{ key: "mail-1", target: { kind: "graph", id: "message" }, snapshot: {
     from: "sender@example.invalid", subject: "Incoming fixture", receivedAt: "2026-12-08T01:00:00Z",
     bodyText: "Synthetic incoming mail", truncated: false,
   } }]);
   const [run] = await events.pending();
   await events.claim(run.id, chatId);
   await events.started(run.id);
-  const incoming = await sendTool(agentRequest(run.id, store.workspace(botId), chatSpace,
-    { background: true, metadata: { [EVENT_RUN_KEY]: run.id } }));
-  drafts.push((await incoming({ draft: {} })).structuredContent);
+  const eventChat = agentRequest(run.id, store.workspace(botId), chatSpace,
+    { background: true, metadata: { [EVENT_RUN_KEY]: run.id } });
+  const incoming = await sendTool(eventChat);
+  const current = await eventChat.tools.find(tool => tool.name === "mail_read_current").execute({},
+    { agent: { ...eventChat, id: run.id }, paseo });
+  const file = current.structuredContent.attachments[0];
+  assert.equal(file.name, "report.pdf");
+  drafts.push((await incoming({ draft: {}, attachments: [{ reference: file.reference }] })).structuredContent);
 
   for (const draft of drafts) {
     assert.equal(draft.status, "awaiting_confirmation");
@@ -263,6 +280,8 @@ test("chat, schedule and event sends require review unless the host configured t
     await delay(20);
   }
   assert.equal(sent.length, 3);
+  assert.equal(sent[0].message.attachments[0].contentBytes, "T0s=");
+  assert.equal(sent[2].message.attachments[0].contentBytes, "/wAB");
   assert.deepEqual(sent.map(({ token, message }) => [token, message.subject, message.toRecipients.map(({ emailAddress }) => emailAddress.address)]), [
     ["Bearer " + sender, "Fixture report", request.recipients],
     ["Bearer " + sender, "Fixture report", request.recipients],

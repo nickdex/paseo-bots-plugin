@@ -73,12 +73,12 @@ export function createMailSync(tasks: EventTasks, connections: MailConnections, 
     return { kind: "graph", since, syncedAt: since, url: deltaUrl(trigger.folder), initial: true } satisfies MailCursor;
   }
 
-  async function item(task: MailSubscription, key: string, header: MailHeader, body: () => Promise<Body>): Promise<MailItem> {
+  async function item(task: MailSubscription, key: string, target: MailItem["target"], header: MailHeader, body: () => Promise<Body>): Promise<MailItem> {
     let result = matchMail(task.trigger.filters, header);
     if (!result.matched && !result.unknown) return { key };
     const content = await body();
     if (!result.matched) result = matchMail(task.trigger.filters, header, content);
-    return { key, snapshot: result.matched ? { ...strippedHeader(header), ...content } : undefined, unknown: result.unknown };
+    return { key, target, snapshot: result.matched ? { ...strippedHeader(header), ...content } : undefined, unknown: result.unknown };
   }
   async function update(task: MailSubscription, cursor: MailCursor, items: MailItem[] = []) {
     if (signal.aborted) return;
@@ -130,7 +130,7 @@ export function createMailSync(tasks: EventTasks, connections: MailConnections, 
         for (const task of current) {
           if (task.mailCursor?.kind !== "imap" || task.mailCursor.uid >= uid) continue;
           const key = JSON.stringify([task.mailIdentity ?? task.trigger.connectionId, folder, baseline.validity, uid]);
-          const entry = header && message ? await item(task, key, header, () => content ??= imapBody(client, message)) : { key };
+          const entry = header && message ? await item(task, key, { kind: "imap", validity: baseline.validity, uid }, header, () => content ??= imapBody(client, message)) : { key };
           const values = entries.get(task.id) ?? [];
           values.push(entry);
           entries.set(task.id, values);
@@ -202,7 +202,7 @@ export function createMailSync(tasks: EventTasks, connections: MailConnections, 
           entries.push({ key });
           continue;
         }
-        entries.push(await item(subscription, key, asMailHeader(message), () => {
+        entries.push(await item(subscription, key, { kind: "graph", id: message.id }, asMailHeader(message), () => {
           let body = bodies.get(message.id);
           if (!body) {
             body = graphBody(access, message.id, folder, true).then((value) => value ?? unavailableBody);

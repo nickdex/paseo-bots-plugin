@@ -98,6 +98,7 @@ export const mailStatus = z.enum(["awaiting_confirmation", "queued", "submitted"
 export const mailRecipients = z.array(address).min(1).max(50);
 export type MailStatus = z.infer<typeof mailStatus>;
 export const mailDelivery = z.object({
+  attachments: z.array(z.object({ name: z.string(), size: z.number(), source: z.enum(["workspace", "mail", "upload"]) })).optional(),
   operationId: z.uuid(), from: address.optional(), alias: z.string().optional(), recipients: mailRecipients,
   subject: z.string(), bodyText: z.string(), status: mailStatus, revision: z.string(), accepted: z.number().optional(),
   errorCode: z.string().optional(), suggestedSenderId: z.uuid().optional(),

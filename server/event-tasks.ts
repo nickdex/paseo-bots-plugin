@@ -1,3 +1,4 @@
+import type { MailTarget } from "./mail-attachments.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdir, rm, stat } from "node:fs/promises";
 import type { MailSnapshot, MailTrigger } from "../shared/mail.ts";
@@ -9,7 +10,7 @@ export type MailCursor = { kind: "imap"; validity: string; uid: number } |
   { kind: "graph"; url: string; since: string; syncedAt: string; initial?: boolean; rebuilding?: boolean; gap?: boolean; roundStartedAt?: string };
 type StoredTask = EventTask & { botId: string; secret: string; mailCursor?: MailCursor; mailIdentity?: string };
 export type MailSubscription = StoredTask & { trigger: MailTrigger };
-export type MailItem = { key: string; snapshot?: MailSnapshot; unknown?: boolean };
+export type MailItem = { key: string; target?: MailTarget; snapshot?: MailSnapshot; unknown?: boolean };
 const isMail = (task: StoredTask): task is MailSubscription => task.trigger.source === "email";
 const isHttp = ({ source }: EventTask["trigger"]) => source === "webhook" || source === "github";
 const snapshotLifetime = 7 * 24 * 60 * 60_000;
@@ -212,7 +213,7 @@ export function createEventTasks(root: string, onActivityChange?: () => void) {
       const current = state.tasks.find(({ id }) => id === task.id);
       if (!current || !isMail(current) || !current.enabled || current.revision !== task.revision ||
           current.mailStatus === "reset" || JSON.stringify(current.mailCursor) !== JSON.stringify(task.mailCursor)) return;
-      for (const { key, snapshot, unknown } of items) {
+      for (const { key, snapshot, unknown, target } of items) {
         const delivery = "email:" + key;
         const hash = deliveryKey(task.id, delivery);
         if (cursor.kind === "graph") {
@@ -227,12 +228,16 @@ export function createEventTasks(root: string, onActivityChange?: () => void) {
         if (!enqueue(state, current, delivery, undefined, { key: delivery, context })) continue;
         const run = state.runs[hash]!;
         run.mail = { connectionId: current.trigger.connectionId, folder: current.trigger.folder, forward: current.trigger.forward };
-        await writeJson(join(snapshots, run.id + ".json"), { botId: run.botId, at: Date.now(), snapshot }, { flush: true });
+        await writeJson(join(snapshots, run.id + ".json"), { botId: run.botId, at: Date.now(), snapshot, target }, { flush: true });
       }
       current.mailCursor = cursor;
       current.mailStatus = cursor.kind === "graph" && cursor.gap ? "gap" : "listening";
       return current;
     }),
+    async mailTarget(botId: string, runId: string) {
+      const data = await readJson<{ botId: string; at: number; target?: MailTarget } | null>(join(snapshots, runId + ".json"), null);
+      if (data?.botId === botId && Date.now() - data.at < snapshotLifetime) return data.target;
+    },
     async mailSnapshot(botId: string, runId: string) {
       const data = await readJson<{ botId: string; at: number; snapshot: MailSnapshot } | null>(join(snapshots, runId + ".json"), null);
       if (!data || data.botId !== botId || Date.now() - data.at >= snapshotLifetime) throw new Error("MAIL_CONTENT_UNAVAILABLE");

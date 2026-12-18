@@ -1045,6 +1045,7 @@ test("mail review renders an editable suggestion and hides confirmation on an in
   function render(status) {
     client.setQueryData(["mail-card", "primary", "host", "agent", "draft"], {
       delivery: { status, subject: "Fixture report", bodyText: "Synthetic content", revision: "version",
+        attachments: [{ name: "发票.pdf", size: 376832, source: "mail" }, { name: "table.xlsx", size: 0, source: "workspace" }],
         recipients: ["team@example.invalid"], suggestedSenderId: "billing",
         errorCode: status === "invalidated" ? "MAIL_DEFAULT_CHANGED" : undefined },
       senders: [{ id: "billing", alias: "Billing", address: "billing@example.invalid" }],
@@ -1054,6 +1055,10 @@ test("mail review renders an editable suggestion and hides confirmation on an in
     })));
   }
   const pending = render("awaiting_confirmation");
+  assert.match(pending, /发票.pdf/);
+  assert.match(pending, /368 KB/);
+  assert.match(pending, /table.xlsx/);
+  assert.match(pending, /0 B/);
   assert.match(pending, /Billing · billing@example.invalid/);
   assert.match(pending, /aria-label="mailUseSender"/);
   assert.doesNotMatch(pending, /aria-label="mailConfirmSend"/);

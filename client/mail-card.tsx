@@ -2,7 +2,7 @@ import { ConnectionNotice } from "./connect";
 import { SelectField } from "./rnr/select";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
-import { Modal } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
@@ -112,20 +112,63 @@ function CardContent({ theme, host, agentId, card }: Pick<CardProps, "theme" | "
 }
 
 type ReviewField = { label: string; value: string };
-function MailReviewCard({ theme, testID, icon, title, status, fields, body, note, error, actions, children }: {
+function MailFiles({ theme, files, t }: {
+  theme: Theme; files: NonNullable<MailDelivery["attachments"]>; t: AssistantData["t"];
+}) {
+  const [width, setWidth] = useState(0);
+  const { fontSize } = useUiMetrics();
+  const columns = files.length > 1 && width >= 488 * Math.max(1, fontSize / 14);
+  const { colors } = theme;
+  return <View style={{ gap: 8 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <Icon name="Paperclip" size={16} color={colors.foreground} />
+      <ModalText theme={theme} strong>{t("mailAttachedFiles", { count: files.length })}</ModalText>
+    </View>
+    <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)} style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      {files.map(({ name, size, source }, index) => {
+        const sheet = /\.(xlsx?|ods|csv)$/i.test(name);
+        const color = sheet ? colors.statusSuccess : /\.pdf$/i.test(name) ? colors.statusDanger : colors.foregroundMuted;
+        const label = t(source === "mail" ? "mailFileIncoming" : source === "upload" ? "mailFileUpload" : "mailFileWorkspace");
+        const bytes = size < 1024 ? size + " B" : size < 1048576 ? Math.ceil(size / 1024) + " KB" : (size / 1048576).toFixed(1) + " MB";
+        return <View key={index} style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, padding: 12,
+          width: columns ? (width - 8) / 2 : "100%", backgroundColor: colors.surface1, borderColor: colors.border, borderWidth: 1, borderRadius: 8 }}>
+          <View style={{ width: 24, height: 24, borderRadius: 4, alignItems: "center", justifyContent: "center", backgroundColor: color + "18" }}>
+            <Icon name={sheet ? "FileSpreadsheet" : "FileText"} size={22} color={color} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <ModalText theme={theme} strong wrap>{name}</ModalText>
+            <ModalText theme={theme} muted size="caption" wrap>{bytes} · {label}</ModalText>
+          </View>
+        </View>;
+      })}
+    </View>
+  </View>;
+}
+
+function MailReviewCard({ theme, files, testID, icon, title, status, fields, body, note, error, actions, children }: {
   theme: Theme; testID: string; icon: string; title: string; status: string;
-  fields: ReviewField[]; body?: { label: string; text: string }; note?: string; error?: string;
+  files?: ReactNode; fields: ReviewField[]; body?: { label: string; text: string }; note?: string; error?: string;
   actions?: ReactNode; children?: ReactNode;
 }) {
+  const [widths, setWidths] = useState<Record<string, number>>({});
+  const labelWidth = Math.max(0, ...fields.map(({ label }) => widths[label] ?? 0));
   return <FormCard {...{ theme, testID, icon, title }} headingAction={<View style={{ flexShrink: 1, marginStart: "auto" }} accessibilityLiveRegion="polite">
     <ModalText theme={theme} muted size="caption" wrap>{status}</ModalText>
   </View>}>
     {!!fields.length && <View style={{ backgroundColor: theme.colors.surface2, borderRadius: 8, padding: 12, gap: 8 }}>
-      {fields.map(({ label, value }) => <View key={label} style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
-        <View style={{ width: "30%", minWidth: 0 }}><ModalText theme={theme} muted wrap>{label}</ModalText></View>
+      {fields.map(({ label, value }) => <View key={label} style={{ flexDirection: "row", alignItems: "flex-start", gap: body ? 6 : 12 }}>
+        <View style={body ? { minWidth: labelWidth, maxWidth: "50%", alignItems: "flex-start" } : { width: "30%", minWidth: 0 }}>
+          <View onLayout={body ? ({ nativeEvent: { layout } }) => {
+            const width = Math.ceil(layout.width);
+            setWidths(current => current[label] === width ? current : { ...current, [label]: width });
+          } : undefined}>
+            <ModalText theme={theme} muted wrap>{label}</ModalText>
+          </View>
+        </View>
         <View style={{ flex: 1, minWidth: 0 }}><ModalText theme={theme} strong wrap>{value}</ModalText></View>
       </View>)}
     </View>}
+    {files}
     {body && <View style={{ gap: 6 }}>
       <ModalText theme={theme} strong>{body.label}</ModalText>
       <ModalText theme={theme} wrap>{body.text}</ModalText>
@@ -172,6 +215,7 @@ function SendReview({ theme, data, delivery, senders, exemptSenderIds, pending, 
   ];
   return <MailReviewCard theme={theme} testID="mail-send-card" title={t("mailDraft")} icon="Send" fields={fields}
     status={t(executing ? "mailExecuting" : mailDeliveryLabel[delivery.status])}
+    files={!!delivery.attachments?.length && <MailFiles theme={theme} files={delivery.attachments} t={t} />}
     body={{ label: t("mailBody"), text: delivery.bodyText }} error={delivery.status === "invalidated" ? reason : error || reason}
     note={delivery.status === "partial" && delivery.accepted !== undefined ? t("mailPartialCount", { accepted: delivery.accepted, total: delivery.recipients.length })
       : selecting && !senders.length ? t("mailNoSender") : undefined}

@@ -1,7 +1,7 @@
 {
   "id": "personal-assistants",
   "requirements": {
-    "paseo": ">=0.17.5"
+    "paseo": ">=0.19.1"
   },
   "name": "Paseo Bots",
   "description": "Personal bots with native chat, memory, private Skills, schedules, and event tasks.",

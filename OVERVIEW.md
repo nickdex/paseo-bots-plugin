@@ -8,7 +8,7 @@ Paste a public OpenBot Agent detail URL or an Octop expert ZIP URL into your Bot
 
 From an existing workspace or Bot conversation, ask to hand off a task to a Bot by name, choose **Add Bot** from the composer’s **+** menu or include `@Bot Name.bot` anywhere in the same message as the task. The parent Agent decides whether to delegate to the local Bot. The first result returns to the conversation and **View run** opens the native child session.
 
-Paseo Bots requires Paseo 0.17.5 or later and npm on the host to fetch locked dependencies. Chat-based management and delegation require Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.
+Paseo Bots requires Paseo 0.19.1 or later and npm on the host to fetch locked dependencies. Chat-based management and delegation require Paseo tools to be enabled in the agent session. Remote Skill imports require Git and outbound access to GitHub. Installed bots, settings, task histories, and private files belong to their respective hosts.
 
 Manage memories, Skills, and schedules from chat or the bot's settings. Search, pin, edit, archive, or restore saved memories. Turn off memory per bot or disable automatic extraction in plugin settings. Import Skills from public GitHub repositories or skills.sh, or use Bot settings to import from a folder on the host. Each Skill deletion requested in chat requires confirmation. Other Skill changes apply directly. Chat approvals control when schedule edits need confirmation. Chat proposals for bot profile changes, new schedules, or schedule permission changes always require confirmation.
 

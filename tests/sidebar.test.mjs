@@ -851,26 +851,37 @@ test("settings distinguish an offline host from a missing Bot and offer retry", 
 test("General shows the host scope before approvals, keeps memory separate and counts legacy context", () => {
   const { BotPluginSettings } = loadModule(resolve(import.meta.dirname, "../client/approval-settings"));
   const sdk = stubs["@getpaseo/plugin/client"];
+  let memoryExtractorModel;
   sdk.useSettings = ({ id }) => ({ status: "ready", values: id === "approvals"
-    ? { approveSkillChanges: false, approveTaskChanges: true, approveMcpChanges: true, autoExtractMemories: false }
+    ? { approveSkillChanges: false, approveTaskChanges: true, approveMcpChanges: true, autoExtractMemories: false, memoryExtractorModel }
     : { instructions: "Notes" } });
   try {
     const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client: cache },
       createElement(BotPluginSettings, { theme, layout: layouts, host: { id: "host" } })));
     assert.match(markup, /5 \/ 4000/);
-    assert.match(markup, /memoryModelAuto/);
+    assert.match(markup, /memoryExtractorModel.*hostDefault/);
+    memoryExtractorModel = { profileId: "work" };
     const profiles = new QueryClient();
     profiles.setQueryData(["bot-agent-providers", "host", undefined], {
       availableProviders: ["future"], profiles: [{ id: "work", name: "Work", provider: "future", model: "org/model" }],
     });
     const withProfiles = renderToStaticMarkup(createElement(QueryClientProvider, { client: profiles },
       createElement(BotPluginSettings, { theme, layout: layouts, host: { id: "host" } })));
-    assert.match(withProfiles, /agentModelConfig.*memoryModelAuto/);
+    assert.match(withProfiles, /memoryExtractorModel.*Work/);
     assert.match(markup, /approvalScope.*approveTaskChanges.*approveMcpChanges.*aria-label="memory".*autoExtractMemories" aria-checked="false"/);
     assert.doesNotMatch(markup, /approveSkillChanges|reviewConfirmed/);
   } finally {
     delete sdk.useSettings;
   }
+});
+
+test("queued model changes survive settings reload without overwriting concurrent edits", () => {
+  const { queuedSettingsPatch } = loadModule(resolve(import.meta.dirname, "../client/approval-settings"));
+  const pending = { memoryExtractorModel: { provider: "future", model: "large" } };
+  const changes = { memoryExtractorModel: { profileId: "work" } };
+  const latest = { memoryExtractorModel: { model: "large", provider: "future" } };
+  assert.deepEqual(queuedSettingsPatch(latest, pending, changes), changes);
+  assert.deepEqual(queuedSettingsPatch({ memoryExtractorModel: null }, pending, changes), {});
 });
 
 test("profile saves complete while their queries are still refreshing", async () => {

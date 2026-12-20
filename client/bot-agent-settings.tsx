@@ -23,9 +23,9 @@ export function agentConfigSummary(config: BotAgentConfig | null | undefined, ho
   return [...identity, config.thinkingOptionId, config.modeId].filter(Boolean).join(" · ");
 }
 
-export function BotAgentSettings({ theme, data, id, hostId, config: selection, onChange, pending = data.pending, focusRequest, issue, title, defaultsHint }: {
+export function BotAgentSettings({ theme, data, id, hostId, config: selection, onChange, pending = data.pending, focusRequest, issue, title, defaultsHint, unavailableHint }: {
   theme: Theme; data: AssistantData; id?: string; hostId?: string; config?: BotAgentConfig | null;
-  onChange(value: BotAgentConfig | null): void; pending?: boolean; focusRequest?: number; title?: string; defaultsHint?: string;
+  onChange(value: BotAgentConfig | null): void; pending?: boolean; focusRequest?: number; title?: string; defaultsHint?: string; unavailableHint?: string;
   issue?: { field: NonNullable<ReturnType<typeof agentConfigErrorField>>; text: string };
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -42,19 +42,25 @@ export function BotAgentSettings({ theme, data, id, hostId, config: selection, o
   const { t } = data;
   const { target } = useUiMetrics();
   const { narrow, onLayout } = useFieldLayout();
-  const providers = useAgentProviders(data, expanded || Boolean(selection && "profileId" in selection), hostId, id);
+  const providers = useAgentProviders(data, expanded || Boolean(selection && (unavailableHint || "profileId" in selection)), hostId, id);
   const profiles = providers.data?.profiles ?? [];
   const reference = selection && "profileId" in selection ? selection : undefined;
   const profile = profiles.find(({ id }) => id === reference?.profileId);
   const config = selection && "provider" in selection ? selection : undefined;
   const lastManual = useRef<ManualBotAgent | null>(config ?? null);
-  const unavailable = reference && providers.isSuccess && !providers.data?.profilesUnavailable && !profile
+  const missingProfile = reference && providers.isSuccess && !providers.data?.profilesUnavailable && !profile
     ? t("agentProfileUnavailable") : undefined;
   const available = providers.data?.providers ?? [];
   const provider = config?.provider ?? "";
   const providerChoices = provider && !available.includes(provider) ? [provider, ...available] : available;
-  const options = useAgentOptions(data, (expanded || Boolean(config?.model)) && !reference, config ?? (available[0] ? { provider: available[0] } : undefined), hostId, id);
+  const checked = unavailableHint && profile?.provider ? { provider: profile.provider, model: profile.model } : config;
+  const options = useAgentOptions(data, Boolean(unavailableHint && checked) || ((expanded || Boolean(config?.model)) && !reference),
+    checked ?? (available[0] ? { provider: available[0] } : undefined), hostId, id);
   const { models = [], controls, options: effective } = options.data ?? {};
+  const unavailable = missingProfile ?? (unavailableHint && checked && (
+    providers.data?.availableProviders?.includes(checked.provider) === false || options.isError ||
+    (options.isSuccess && !models.some(({ id, aliases }) => !checked.model || id === checked.model || aliases?.includes(checked.model)))
+  ) ? unavailableHint : undefined);
   const modes = useAgentModes(data, expanded && !reference, provider, hostId, id).data ?? [];
   const fallback = { value: "", label: t("agentDefault") };
   const disabled = !config || pending;
@@ -105,7 +111,7 @@ export function BotAgentSettings({ theme, data, id, hostId, config: selection, o
     <Disclosure narrow={narrow} theme={theme} icon="SlidersHorizontal" title={title ?? t("botAdvanced")}
       summary={agentConfigSummary(selection, t("hostDefault"),
         modelChoices(models).find(({ value }) => value === config?.model)?.label, profile?.name, narrow)}
-      summaryError={unavailable} compactSummary expanded={expanded}
+      summaryError={expanded && unavailableHint ? undefined : unavailable} compactSummary expanded={expanded}
       onToggle={() => { setExpanded(!expanded); setOpen(undefined); }}>
       <AgentModelSelect theme={theme} labels={{ field: t("agentModelConfig"), manual: t("agentManualModel") }}
         profiles={profiles} profileId={reference?.profileId} pending={pending} unavailable={unavailable}
@@ -134,7 +140,7 @@ export function BotAgentSettings({ theme, data, id, hostId, config: selection, o
         <ModalText theme={theme} muted size="caption">{t("botOptionsUnavailable")}</ModalText>
         <Button theme={theme} label={t("retry")} outline onPress={() => {
           void providers.refetch();
-          if (config) void options.refetch();
+          if (checked) void options.refetch();
         }} />
       </View>}
       {hint && <ModalText theme={theme} muted size="caption">{hint}</ModalText>}

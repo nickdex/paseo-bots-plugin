@@ -1095,8 +1095,7 @@ const translations = {
     "대화형 답변 이후 오래 유지할 사실을 자동 추출하고 충돌하는 내용을 병합합니다.",
     "在每轮交互对话完成后后台抽取事实并自动合并冲突。",
   ],
-  memoryExtractorModel: ["Extraction provider", "추출 프로바이더", "记忆提取提供方"],
-  memoryModelAuto: ["Automatic", "자동", "自动选择"],
+  memoryExtractorModel: ["Memory extraction model", "기억 추출 모델", "记忆提取模型"],
   memoryModelUnavailable: [
     "The selected model is unavailable. Memory extraction is paused until it returns or you change the selection.",
     "선택한 모델을 사용할 수 없습니다. 모델이 다시 사용 가능해지거나 선택을 변경할 때까지 기억 추출을 건너뜁니다.",

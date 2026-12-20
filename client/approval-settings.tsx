@@ -1,3 +1,4 @@
+import { hashKey } from "@tanstack/react-query";
 import { settingsRpc } from "@getpaseo/plugin";
 import { useRpc, useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
@@ -7,11 +8,10 @@ import type { z } from "zod";
 import { messages } from "./strings";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
-import { modelChoices, providerLabel, useAgentOptions, useAgentProviders } from "./agent-options";
-import { AgentModelSelect, SelectField } from "./rnr/select";
+import { BotAgentSettings } from "./bot-agent-settings";
 import { useAssistantData, type AssistantData } from "./data";
 import { ConnectSettings } from "./connect";
-import { Field, FieldRow, useFieldLayout, ModalText, Muted, row, wrapRow, SettingsTabs, ModalLoading } from "./ui";
+import { Field, ModalText, Muted, row, wrapRow, SettingsTabs, ModalLoading } from "./ui";
 
 type GeneralValues = z.output<typeof approvalSettings.schema>;
 
@@ -21,54 +21,10 @@ const approvalToggles = [
   { key: "approveMcpChanges", hint: "approveMcpChangesHint" },
 ] as const;
 
-function MemoryModel({ theme, host, data, value, onChange }: Pick<PluginSurfaceProps, "theme" | "host"> & {
-  data: AssistantData; value: string; onChange(value: string): void;
-}) {
-  const { t } = data;
-  const [profileId, setProfileId] = useState<string>();
-  const [pendingProvider, setPendingProvider] = useState<string>();
-  const providers = useAgentProviders(data, true, host.id);
-  const available = providers.data?.availableProviders ?? [];
-  const profiles = (providers.data?.profiles ?? []).filter(({ provider, model }) =>
-    provider && available.includes(provider) && model);
-  const [savedProvider, ...parts] = value.split("/");
-  const provider = pendingProvider ?? savedProvider;
-  const options = useAgentOptions(data, available.includes(provider), provider ? { provider } : undefined, host.id);
-  const models = options.data?.models ?? [];
-  const model = pendingProvider ? "" : parts.join("/");
-  const selected = models.find(({ id, aliases }) => id === model || aliases?.includes(model));
-  const failed = providers.isError || (available.includes(provider) && options.isError);
-  const unavailable = provider && providers.isSuccess && (!available.includes(provider) || (options.isSuccess && !selected && !!model));
-  const { narrow, onLayout } = useFieldLayout();
-  const fields = <View onLayout={onLayout} style={{ gap: 12 }}>
-    <FieldRow narrow={narrow}>
-      <SelectField inline={!narrow} theme={theme} label={t("memoryExtractorModel")} value={provider}
-        choices={[{ value: "", label: t("memoryModelAuto") }, ...available.map((id) => ({ value: id, label: providerLabel(id) }))]}
-        onChange={(next) => {
-          setProfileId(undefined);
-          setPendingProvider(next && next !== savedProvider ? next : undefined);
-          if (!next) onChange("");
-        }} />
-      {!!provider && <SelectField inline={!narrow} theme={theme} label={t("scheduleModel")} value={selected?.id ?? model}
-        choices={modelChoices(models)} placeholder={t("eventSelectModel")} disabled={!models.length}
-        onChange={(id) => { setProfileId(undefined); setPendingProvider(undefined); onChange(provider + "/" + id); }} />}
-    </FieldRow>
-    {failed && <SettingsAction label={t("botOptionsUnavailable")} actionLabel={t("retry")}
-      onPress={() => void (providers.isError ? providers : options).refetch()} />}
-    <Muted theme={theme}>{unavailable ? t("memoryModelUnavailable") : t("memoryExtractorModelHint")}</Muted>
-  </View>;
-  if (!profiles.length) return fields;
-  return <AgentModelSelect theme={theme} labels={{ field: t("agentModelConfig"), manual: t("agentManualModel") }}
-    profiles={profiles} profileId={profileId} prefillProfiles onChange={(reference) => {
-      setProfileId(reference?.profileId);
-      const profile = profiles.find(({ id }) => id === reference?.profileId);
-      if (profile) {
-        setPendingProvider(undefined);
-        onChange(profile.provider + "/" + profile.model);
-      }
-    }}>
-    {fields}
-  </AgentModelSelect>;
+export function queuedSettingsPatch(latest: GeneralValues, pending: GeneralValues, changes: Partial<GeneralValues>) {
+  const keys = Object.keys(changes) as (keyof GeneralValues)[];
+  const unchanged = keys.filter((key) => changes[key] !== pending[key] && hashKey([latest[key]]) === hashKey([pending[key]]));
+  return Object.fromEntries(unchanged.map((key) => [key, changes[key]]));
 }
 
 function GeneralSettings({ theme, layout, host, data }: PluginSurfaceProps & { data: AssistantData }) {
@@ -90,16 +46,14 @@ function GeneralSettings({ theme, layout, host, data }: PluginSurfaceProps & { d
     if (changes.globalContext !== undefined) changes.globalContext = changes.globalContext.trim();
     const keys = Object.keys(changes) as (keyof GeneralValues)[];
     if (pending) {
-      const queued = keys.filter((key) => changes[key] !== pending.values[key]);
-      if (queued.length) flush.current = () => {
+      if (keys.some((key) => changes[key] !== pending.values[key])) flush.current = () => {
         void pending.done.then(async (ok) => {
           if (!ok) return;
           const latest = await read({});
           if (latest.status !== "ready") return;
           const values = approvalSettings.schema.parse(latest.values);
-          const unchanged = queued.filter((key) => values[key] === pending.values[key]);
-          if (!unchanged.length) return;
-          const patch = Object.fromEntries(unchanged.map((key) => [key, changes[key]]));
+          const patch = queuedSettingsPatch(values, pending.values, changes);
+          if (!Object.keys(patch).length) return;
           await settings.save({ ...values, ...patch }, latest.revision);
         }).catch(() => {});
       };
@@ -205,7 +159,8 @@ function GeneralSettings({ theme, layout, host, data }: PluginSurfaceProps & { d
         <SettingsSwitch label={t("autoExtractMemories")} hint={t("autoExtractHint")} value={values.autoExtractMemories}
           onValueChange={(autoExtractMemories) => edit({ autoExtractMemories })} />
         <View style={{ padding: layout.compact ? 12 : 16 }}>
-          <MemoryModel theme={theme} host={host} data={data} value={values.memoryExtractorModel ?? ""}
+          <BotAgentSettings theme={theme} hostId={host.id} data={data} config={values.memoryExtractorModel}
+            title={t("memoryExtractorModel")} defaultsHint={t("memoryExtractorModelHint")} unavailableHint={t("memoryModelUnavailable")}
             onChange={(memoryExtractorModel) => edit({ memoryExtractorModel })} />
         </View>
       </SettingsCard>

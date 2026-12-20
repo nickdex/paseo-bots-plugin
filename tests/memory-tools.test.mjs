@@ -134,9 +134,12 @@ test("scheduled runs receive read-only bot_mem_* tools while interactive bots re
 test("host memory extraction stays automatic for existing settings and cleared choices", async () => {
   await loadPlugin();
   const { approvalSettings } = await import("../shared/approval-settings.ts");
-  for (const values of [{}, { autoExtractMemories: false }, { memoryExtractorModel: "  " }]) {
+  const parse = (memoryExtractorModel) => approvalSettings.schema.parse({ memoryExtractorModel }).memoryExtractorModel;
+  assert.deepEqual(parse({ profileId: "work" }), { profileId: "work" });
+  assert.deepEqual(parse("future/org/model"), { provider: "future", model: "org/model" });
+  for (const values of [{}, { autoExtractMemories: false }, { memoryExtractorModel: null }, { memoryExtractorModel: "" }]) {
     const settings = approvalSettings.schema.parse(values);
-    assert.equal(settings.memoryExtractorModel, "");
+    assert.equal(settings.memoryExtractorModel, null);
     assert.equal(settings.autoExtractMemories, values.autoExtractMemories ?? true);
   }
 });
@@ -211,7 +214,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
       ], '{"operations":[{"action":"noop"}]}'),
       memory, botId: "primary", agentId: "agent-1", workspaceId,
       cwd: join(root, "bots", "primary", "workspace"), turnId: "tools",
-      memoryExtractorModel: "codex/mini",
+      memoryExtractorModel: { provider: "codex", model: "mini" },
     });
     assert.equal(helperRuns - before, Number(shouldRun), name);
   }
@@ -247,7 +250,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "t3",
-    memoryExtractorModel: "",
+    memoryExtractorModel: null,
   });
 
   assert.equal(helperRuns, 1);
@@ -266,7 +269,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "missing-model",
-    memoryExtractorModel: "codex/not-installed",
+    memoryExtractorModel: { provider: "codex", model: "not-installed" },
   });
   assert.equal(unavailableModelResult, false);
   assert.equal(helperRuns, beforeUnavailableModel);
@@ -276,12 +279,21 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
   custom.providers.listAvailable = async () => ({ providers: [{ provider: "future", available: true }] });
   custom.providers.listModels = async () => ({ models: [{ id: "default", isDefault: true }, { id: "org/model" }] });
   const input = { paseo: custom, memory, botId: "primary", agentId: "agent-1", workspaceId, cwd: root,
-    turnId: "custom", memoryExtractorModel: "future/org/model" };
+    turnId: "custom", memoryExtractorModel: { provider: "future", model: "org/model" } };
   await extractTurnMemories(input);
   assert.equal(helperRuns, beforeUnavailableModel + 1);
+  const profile = { id: "work", provider: "future", model: "org/model" };
+  custom.config = { get: async () => ({ config: { agentProfiles: [profile] } }) };
+  const linked = { ...input, memoryExtractorModel: { profileId: "work" } };
+  await extractTurnMemories(linked);
+  assert.equal(helperRuns, beforeUnavailableModel + 2);
+  profile.model = "removed";
+  assert.equal(await extractTurnMemories(linked), false);
+  custom.config.get = async () => ({ config: { agentProfiles: [] } });
+  assert.equal(await extractTurnMemories(linked), false);
   custom.providers.listAvailable = async () => ({ providers: [] });
   assert.equal(await extractTurnMemories(input), false);
-  assert.equal(helperRuns, beforeUnavailableModel + 1);
+  assert.equal(helperRuns, beforeUnavailableModel + 2);
   const items = await memory.listEntries("primary");
   assert.equal(items.length, 1);
   assert.equal(items[0].category, "preferences");
@@ -356,7 +368,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "t4",
-    memoryExtractorModel: "codex/mini",
+    memoryExtractorModel: { provider: "codex", model: "mini" },
   });
   // Simulate user editing again while helper is running -> revision becomes 3
   await new Promise((resolve) => setTimeout(resolve, 15));

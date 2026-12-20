@@ -215,9 +215,12 @@ test("the host Profile catalog carries the model fields used to prefill a schedu
       id: "review", name: "Review", provider: "codex", model: "example", thinkingOptionId: "high",
       modeId: "full-access", options: { fast: true },
     }] } }) },
-    providers: { listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }) },
+    providers: { listAvailable: async () => ({ providers: [
+      { provider: "codex", available: true }, { provider: "offline", available: false },
+    ] }) },
   };
   const agentOptions = await listAgentOptions(paseo, "/workspace");
+  assert.deepEqual(assistantRpc.output.parse({ agentOptions }).agentOptions.availableProviders, ["codex"]);
   assert.deepEqual(assistantRpc.output.parse({ agentOptions }).agentOptions.profiles, [{
     id: "review", name: "Review", provider: "codex", model: "example", thinkingOptionId: "high",
   }]);

@@ -7,9 +7,11 @@ import type { z } from "zod";
 import { messages } from "./strings";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
-import { useAssistantData } from "./data";
+import { modelChoices, providerLabel, useAgentOptions, useAgentProviders } from "./agent-options";
+import { AgentModelSelect, SelectField } from "./rnr/select";
+import { useAssistantData, type AssistantData } from "./data";
 import { ConnectSettings } from "./connect";
-import { Field, ModalText, Muted, row, wrapRow, SettingsTabs, ModalLoading } from "./ui";
+import { Field, FieldRow, useFieldLayout, ModalText, Muted, row, wrapRow, SettingsTabs, ModalLoading } from "./ui";
 
 type GeneralValues = z.output<typeof approvalSettings.schema>;
 
@@ -19,7 +21,57 @@ const approvalToggles = [
   { key: "approveMcpChanges", hint: "approveMcpChangesHint" },
 ] as const;
 
-function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
+function MemoryModel({ theme, host, data, value, onChange }: Pick<PluginSurfaceProps, "theme" | "host"> & {
+  data: AssistantData; value: string; onChange(value: string): void;
+}) {
+  const { t } = data;
+  const [profileId, setProfileId] = useState<string>();
+  const [pendingProvider, setPendingProvider] = useState<string>();
+  const providers = useAgentProviders(data, true, host.id);
+  const available = providers.data?.availableProviders ?? [];
+  const profiles = (providers.data?.profiles ?? []).filter(({ provider, model }) =>
+    provider && available.includes(provider) && model);
+  const [savedProvider, ...parts] = value.split("/");
+  const provider = pendingProvider ?? savedProvider;
+  const options = useAgentOptions(data, available.includes(provider), provider ? { provider } : undefined, host.id);
+  const models = options.data?.models ?? [];
+  const model = pendingProvider ? "" : parts.join("/");
+  const selected = models.find(({ id, aliases }) => id === model || aliases?.includes(model));
+  const failed = providers.isError || (available.includes(provider) && options.isError);
+  const unavailable = provider && providers.isSuccess && (!available.includes(provider) || (options.isSuccess && !selected && !!model));
+  const { narrow, onLayout } = useFieldLayout();
+  const fields = <View onLayout={onLayout} style={{ gap: 12 }}>
+    <FieldRow narrow={narrow}>
+      <SelectField inline={!narrow} theme={theme} label={t("memoryExtractorModel")} value={provider}
+        choices={[{ value: "", label: t("memoryModelAuto") }, ...available.map((id) => ({ value: id, label: providerLabel(id) }))]}
+        onChange={(next) => {
+          setProfileId(undefined);
+          setPendingProvider(next && next !== savedProvider ? next : undefined);
+          if (!next) onChange("");
+        }} />
+      {!!provider && <SelectField inline={!narrow} theme={theme} label={t("scheduleModel")} value={selected?.id ?? model}
+        choices={modelChoices(models)} placeholder={t("eventSelectModel")} disabled={!models.length}
+        onChange={(id) => { setProfileId(undefined); setPendingProvider(undefined); onChange(provider + "/" + id); }} />}
+    </FieldRow>
+    {failed && <SettingsAction label={t("botOptionsUnavailable")} actionLabel={t("retry")}
+      onPress={() => void (providers.isError ? providers : options).refetch()} />}
+    <Muted theme={theme}>{unavailable ? t("memoryModelUnavailable") : t("memoryExtractorModelHint")}</Muted>
+  </View>;
+  if (!profiles.length) return fields;
+  return <AgentModelSelect theme={theme} labels={{ field: t("agentModelConfig"), manual: t("agentManualModel") }}
+    profiles={profiles} profileId={profileId} prefillProfiles onChange={(reference) => {
+      setProfileId(reference?.profileId);
+      const profile = profiles.find(({ id }) => id === reference?.profileId);
+      if (profile) {
+        setPendingProvider(undefined);
+        onChange(profile.provider + "/" + profile.model);
+      }
+    }}>
+    {fields}
+  </AgentModelSelect>;
+}
+
+function GeneralSettings({ theme, layout, host, data }: PluginSurfaceProps & { data: AssistantData }) {
   const { t } = useTranslation(messages);
   const settings = useSettings(approvalSettings);
   const previousContext = useSettings(globalContextSettings);
@@ -27,7 +79,6 @@ function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
   const [draft, setDraft] = useState<{ changes: Partial<GeneralValues>; saveAt: number }>();
   const [contextText, setContextText] = useState<string>();
   const [savedContext, setSavedContext] = useState<string>();
-  const [memoryExtractorModelText, setMemoryExtractorModelText] = useState<string>();
   const flush = useRef<(() => void) | undefined>(undefined);
   const [pending, setPending] = useState<{ values: GeneralValues; done: Promise<boolean> }>();
   const [reloading, setReloading] = useState(false);
@@ -101,7 +152,6 @@ function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
 
   const values = { ...settings.values, ...draft?.changes };
   const context = contextText ?? values.globalContext ?? (previousContext.status === "ready" ? previousContext.values.instructions : "");
-  const memoryExtractorModel = memoryExtractorModelText ?? values.memoryExtractorModel;
 
   const editing = draft?.changes.globalContext !== undefined;
   const saved = !editing && savedContext === context.trim() && savedContext === settings.values.globalContext;
@@ -154,15 +204,10 @@ function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
       <SettingsCard>
         <SettingsSwitch label={t("autoExtractMemories")} hint={t("autoExtractHint")} value={values.autoExtractMemories}
           onValueChange={(autoExtractMemories) => edit({ autoExtractMemories })} />
-        <Field theme={theme} label={t("memoryExtractorModel")} placeholder={t("memoryExtractorModelExample")} value={memoryExtractorModel}
-          code maxLength={240} onChangeText={(nextModel) => {
-            setMemoryExtractorModelText(nextModel);
-            edit({ memoryExtractorModel: nextModel }, 500);
-          }} onBlur={() => {
-            setMemoryExtractorModelText(undefined);
-            setDraft((current) => current && { ...current, saveAt: Date.now() });
-          }} />
-        <Muted theme={theme}>{t("memoryExtractorModelHint")}</Muted>
+        <View style={{ padding: layout.compact ? 12 : 16 }}>
+          <MemoryModel theme={theme} host={host} data={data} value={values.memoryExtractorModel ?? ""}
+            onChange={(memoryExtractorModel) => edit({ memoryExtractorModel })} />
+        </View>
       </SettingsCard>
     </SettingsSection>
   </View>;
@@ -178,7 +223,7 @@ export function BotPluginSettings(props: PluginSurfaceProps & { mailInitially?: 
     <SettingsTabs theme={theme} accessibilityLabel={t("pluginSettings")} tabs={["pluginBasics", "connectApps"] as const}
       selected={mail ? "connectApps" : "pluginBasics"} label={t} onSelect={(value) => setMail(value === "connectApps")} />
     <View role="tabpanel" style={mail ? { display: "none" } : undefined}>
-      <GeneralSettings key={host.id} {...props} />
+      <GeneralSettings data={data} key={host.id} {...props} />
     </View>
     {mail && <View role="tabpanel" style={{ paddingBottom: 16 }}>
       <ConnectSettings key={host.id + String(mailInitially)} theme={theme} hostId={host.id} mailInitially={!!mailInitially} />

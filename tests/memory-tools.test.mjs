@@ -131,6 +131,16 @@ test("scheduled runs receive read-only bot_mem_* tools while interactive bots re
   assert.equal(afterReset.memories.length, 1);
 });
 
+test("host memory extraction stays automatic for existing settings and cleared choices", async () => {
+  await loadPlugin();
+  const { approvalSettings } = await import("../shared/approval-settings.ts");
+  for (const values of [{}, { autoExtractMemories: false }, { memoryExtractorModel: "  " }]) {
+    const settings = approvalSettings.schema.parse(values);
+    assert.equal(settings.memoryExtractorModel, "");
+    assert.equal(settings.autoExtractMemories, values.autoExtractMemories ?? true);
+  }
+});
+
 test("memory extractor skips explicit memory and Bot creation tools and processes eligible turns", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "paseo-mem-extract-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -160,7 +170,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
       ref: (id) => ({ agents: { create: async (options) => {
         assert.equal(id, workspaceId);
         assert.equal(options.background, true);
-        assert.equal(options.config.provider, "codex/mini");
+        assert.equal(options.config.provider, entries[0]?.turnId === "custom" ? "future/org/model" : "codex/mini");
         helperRuns++;
         return {
           id: "helper-1",
@@ -219,7 +229,6 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "t2",
-    memoryExtractorModel: "codex/mini",
   });
   assert.equal(helperRuns, 0);
 
@@ -238,7 +247,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "t3",
-    memoryExtractorModel: "codex/mini",
+    memoryExtractorModel: "",
   });
 
   assert.equal(helperRuns, 1);
@@ -261,6 +270,18 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
   });
   assert.equal(unavailableModelResult, false);
   assert.equal(helperRuns, beforeUnavailableModel);
+  const custom = mockPaseo([
+    { turnId: "custom", item: { type: "user_message", text: "I prefer short reports." } },
+  ], '{"operations":[]}');
+  custom.providers.listAvailable = async () => ({ providers: [{ provider: "future", available: true }] });
+  custom.providers.listModels = async () => ({ models: [{ id: "default", isDefault: true }, { id: "org/model" }] });
+  const input = { paseo: custom, memory, botId: "primary", agentId: "agent-1", workspaceId, cwd: root,
+    turnId: "custom", memoryExtractorModel: "future/org/model" };
+  await extractTurnMemories(input);
+  assert.equal(helperRuns, beforeUnavailableModel + 1);
+  custom.providers.listAvailable = async () => ({ providers: [] });
+  assert.equal(await extractTurnMemories(input), false);
+  assert.equal(helperRuns, beforeUnavailableModel + 1);
   const items = await memory.listEntries("primary");
   assert.equal(items.length, 1);
   assert.equal(items[0].category, "preferences");

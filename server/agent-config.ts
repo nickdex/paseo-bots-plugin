@@ -161,6 +161,7 @@ export async function listAgentOptions(paseo: Pick<PaseoApi, "config" | "provide
     if (result.error) throw new Error("BOT_AGENT_UNAVAILABLE");
     return { providers: [...result.providers.filter(({ available }) => available), ...result.providers.filter(({ available }) => !available)]
         .map(({ provider }) => provider),
+      availableProviders: result.providers.filter(({ available }) => available).map(({ provider }) => provider),
       profiles: (settings?.config.agentProfiles ?? []).map(({ id, name, provider, model, thinkingOptionId }) => ({ id, name, provider, model, thinkingOptionId })),
       profilesUnavailable: !settings };
   }

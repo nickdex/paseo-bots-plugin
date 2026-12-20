@@ -1,7 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import { z } from "zod";
 import { memUpsertInput } from "../shared/bots.ts";
-import { selectAgentConfig } from "./agent-config.ts";
+import { resolveBotConfig, selectAgentConfig } from "./agent-config.ts";
 import type { createMemoryStore } from "./memory.ts";
 
 export const EXTRACTOR_METADATA_KEY = "personal-assistants.memory-extractor";
@@ -47,7 +47,7 @@ export async function extractTurnMemories(input: {
   workspaceId: string;
   cwd: string;
   turnId: string;
-  memoryExtractorModel: string;
+  memoryExtractorModel?: string;
   botExists?: () => Promise<boolean>;
 }): Promise<boolean> {
   const { paseo, memory, botId, agentId, workspaceId, cwd, turnId, memoryExtractorModel, botExists } = input;
@@ -81,19 +81,21 @@ export async function extractTurnMemories(input: {
 
   const existing = (await memory.search(botId, { query: userText.slice(0, 300), limit: 5, detailLevel: "l1" })).results;
   const preLlmRevisions = new Map(existing.map((item) => [item.id, item.revision]));
-  const pinnedModel = memoryExtractorModel.trim();
-  const separator = pinnedModel.indexOf("/");
-  if (separator <= 0 || separator === pinnedModel.length - 1) {
-    console.warn("Memory extraction skipped: invalid pinned model", pinnedModel);
-    return false;
-  }
-  const config = await selectAgentConfig(paseo.providers, cwd, {
-    provider: pinnedModel.slice(0, separator),
-    model: pinnedModel.slice(separator + 1),
-  });
-  if (config.provider !== pinnedModel) {
-    console.warn("Memory extraction skipped: pinned model unavailable; no fallback used", pinnedModel);
-    return false;
+  const pinnedModel = memoryExtractorModel?.trim();
+  let config;
+  if (pinnedModel) {
+    const separator = pinnedModel.indexOf("/");
+    if (separator <= 0 || separator === pinnedModel.length - 1) return false;
+    config = await resolveBotConfig(paseo.providers, cwd, {
+      provider: pinnedModel.slice(0, separator),
+      model: pinnedModel.slice(separator + 1),
+    }).catch(() => null);
+    if (!config) {
+      console.warn("Memory extraction skipped: pinned model unavailable", pinnedModel);
+      return false;
+    }
+  } else {
+    config = await selectAgentConfig(paseo.providers, cwd);
   }
   const helper = await paseo.workspaces.ref(workspaceId).agents.create({
     config,

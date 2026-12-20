@@ -858,6 +858,14 @@ test("General shows the host scope before approvals, keeps memory separate and c
     const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client: cache },
       createElement(BotPluginSettings, { theme, layout: layouts, host: { id: "host" } })));
     assert.match(markup, /5 \/ 4000/);
+    assert.match(markup, /memoryModelAuto/);
+    const profiles = new QueryClient();
+    profiles.setQueryData(["bot-agent-providers", "host", undefined], {
+      availableProviders: ["future"], profiles: [{ id: "work", name: "Work", provider: "future", model: "org/model" }],
+    });
+    const withProfiles = renderToStaticMarkup(createElement(QueryClientProvider, { client: profiles },
+      createElement(BotPluginSettings, { theme, layout: layouts, host: { id: "host" } })));
+    assert.match(withProfiles, /agentModelConfig.*memoryModelAuto/);
     assert.match(markup, /approvalScope.*approveTaskChanges.*approveMcpChanges.*aria-label="memory".*autoExtractMemories" aria-checked="false"/);
     assert.doesNotMatch(markup, /approveSkillChanges|reviewConfirmed/);
   } finally {

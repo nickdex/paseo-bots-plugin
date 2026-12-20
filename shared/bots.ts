@@ -251,6 +251,7 @@ export type TaskPermissions = z.infer<typeof taskPermissions>;
 const labeledOption = z.object({ id: z.string(), label: z.string(), description: z.string().optional() });
 const controlBase = z.object({ key: z.string(), label: z.string(), description: z.string().optional() });
 const agentOptions = z.object({
+  availableProviders: z.array(z.string()).optional(),
   providers: z.array(z.string()).optional(),
   profiles: z.array(z.object({
     id: z.string(), name: z.string(), provider: z.string().optional(), model: z.string().optional(),

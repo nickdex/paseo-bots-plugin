@@ -1095,6 +1095,17 @@ const translations = {
     "대화형 답변 이후 오래 유지할 사실을 자동 추출하고 충돌하는 내용을 병합합니다.",
     "在每轮交互对话完成后后台抽取事实并自动合并冲突。",
   ],
+  memoryExtractorModel: ["Fixed extraction model", "고정 추출 모델", "固定提取模型"],
+  memoryExtractorModelExample: [
+    "omp/opencode-go/deepseek-v4.1-flash",
+    "omp/opencode-go/deepseek-v4.1-flash",
+    "omp/opencode-go/deepseek-v4.1-flash",
+  ],
+  memoryExtractorModelHint: [
+    "Use provider/model-id. If unavailable, extraction skips; it never falls back to another model.",
+    "provider/model-id 형식으로 입력하세요. 사용할 수 없으면 다른 모델로 대체하지 않고 추출을 건너뜁니다.",
+    "格式为 provider/model-id。模型不可用时会跳过提取，不会回退到其他模型。",
+  ],
   approvalScope: ["Applies to task and MCP changes requested by Bots on this host.", "이 호스트의 봇이 요청하는 작업 및 MCP 변경에 적용됩니다.", "适用于此主机上助手在聊天中发起的任务和 MCP 变更。"],
   botRunning: ["Running", "실행 중", "运行中"],
   botPendingReview: ["Awaiting confirmation", "확인 대기 중", "待确认"],

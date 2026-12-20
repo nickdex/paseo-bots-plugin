@@ -27,6 +27,7 @@ function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
   const [draft, setDraft] = useState<{ changes: Partial<GeneralValues>; saveAt: number }>();
   const [contextText, setContextText] = useState<string>();
   const [savedContext, setSavedContext] = useState<string>();
+  const [memoryExtractorModelText, setMemoryExtractorModelText] = useState<string>();
   const flush = useRef<(() => void) | undefined>(undefined);
   const [pending, setPending] = useState<{ values: GeneralValues; done: Promise<boolean> }>();
   const [reloading, setReloading] = useState(false);
@@ -100,6 +101,7 @@ function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
 
   const values = { ...settings.values, ...draft?.changes };
   const context = contextText ?? values.globalContext ?? (previousContext.status === "ready" ? previousContext.values.instructions : "");
+  const memoryExtractorModel = memoryExtractorModelText ?? values.memoryExtractorModel;
 
   const editing = draft?.changes.globalContext !== undefined;
   const saved = !editing && savedContext === context.trim() && savedContext === settings.values.globalContext;
@@ -152,6 +154,15 @@ function GeneralSettings({ theme, layout }: PluginSurfaceProps) {
       <SettingsCard>
         <SettingsSwitch label={t("autoExtractMemories")} hint={t("autoExtractHint")} value={values.autoExtractMemories}
           onValueChange={(autoExtractMemories) => edit({ autoExtractMemories })} />
+        <Field theme={theme} label={t("memoryExtractorModel")} placeholder={t("memoryExtractorModelExample")} value={memoryExtractorModel}
+          code maxLength={240} onChangeText={(nextModel) => {
+            setMemoryExtractorModelText(nextModel);
+            edit({ memoryExtractorModel: nextModel }, 500);
+          }} onBlur={() => {
+            setMemoryExtractorModelText(undefined);
+            setDraft((current) => current && { ...current, saveAt: Date.now() });
+          }} />
+        <Muted theme={theme}>{t("memoryExtractorModelHint")}</Muted>
       </SettingsCard>
     </SettingsSection>
   </View>;

@@ -3186,7 +3186,9 @@ export default function contribute(server: PluginServerContext) {
     const workspaceId = agent.workspaceId;
     if (!workspaceId) return;
     const settings = await approvals.read().catch(() => null);
-    if (settings?.status !== "ready" || (settings.values as { autoExtractMemories?: boolean }).autoExtractMemories === false) return;
+    if (settings?.status !== "ready") return;
+    const parsedSettings = approvalSettings.schema.safeParse(settings.values);
+    if (!parsedSettings.success || !parsedSettings.data.autoExtractMemories) return;
     void extractionQueue(botId)(async () => {
       if (!await enabled()) return;
       const workspace = paseo.workspaces.ref(workspaceId);
@@ -3196,7 +3198,7 @@ export default function contribute(server: PluginServerContext) {
         : await ensureBotWorkspace(paseo, agent.cwd);
       const changed = await extractTurnMemories({
         paseo, memory: await memoriesReady, botId, agentId: agent.id, workspaceId: target.id,
-        cwd: agent.cwd, turnId, botExists: enabled,
+        cwd: agent.cwd, turnId, memoryExtractorModel: parsedSettings.data.memoryExtractorModel, botExists: enabled,
       });
       if (changed) notify({ id: botId, area: "details" });
     }).catch((error) => console.warn("Memory extraction failed:", error));

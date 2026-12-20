@@ -160,6 +160,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
       ref: (id) => ({ agents: { create: async (options) => {
         assert.equal(id, workspaceId);
         assert.equal(options.background, true);
+        assert.equal(options.config.provider, "codex/mini");
         helperRuns++;
         return {
           id: "helper-1",
@@ -200,6 +201,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
       ], '{"operations":[{"action":"noop"}]}'),
       memory, botId: "primary", agentId: "agent-1", workspaceId,
       cwd: join(root, "bots", "primary", "workspace"), turnId: "tools",
+      memoryExtractorModel: "codex/mini",
     });
     assert.equal(helperRuns - before, Number(shouldRun), name);
   }
@@ -217,6 +219,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "t2",
+    memoryExtractorModel: "codex/mini",
   });
   assert.equal(helperRuns, 0);
 
@@ -235,11 +238,29 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "t3",
+    memoryExtractorModel: "codex/mini",
   });
 
   assert.equal(helperRuns, 1);
   assert.equal(archivedHelper, true);
   assert.equal(changed, true);
+
+  // An unavailable pinned model must not fall back to the provider default.
+  const beforeUnavailableModel = helperRuns;
+  const unavailableModelResult = await extractTurnMemories({
+    paseo: mockPaseo([
+      { turnId: "missing-model", item: { type: "user_message", text: "Remember that I prefer short reports." } },
+    ], '{"operations":[{"action":"noop"}]}'),
+    memory,
+    botId: "primary",
+    agentId: "agent-1",
+    workspaceId,
+    cwd: join(root, "bots", "primary", "workspace"),
+    turnId: "missing-model",
+    memoryExtractorModel: "codex/not-installed",
+  });
+  assert.equal(unavailableModelResult, false);
+  assert.equal(helperRuns, beforeUnavailableModel);
   const items = await memory.listEntries("primary");
   assert.equal(items.length, 1);
   assert.equal(items[0].category, "preferences");
@@ -314,6 +335,7 @@ test("memory extractor skips explicit memory and Bot creation tools and processe
     workspaceId,
     cwd: join(root, "bots", "primary", "workspace"),
     turnId: "t4",
+    memoryExtractorModel: "codex/mini",
   });
   // Simulate user editing again while helper is running -> revision becomes 3
   await new Promise((resolve) => setTimeout(resolve, 15));
